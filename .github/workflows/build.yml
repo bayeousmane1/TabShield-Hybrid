@@ -24,18 +24,18 @@ jobs:
       - name: Reconstituer le projet Android
         run: |
           mkdir -p .
-          cat > 'settings.gradle' <<'TABSHIELD_SOURCE_0'
+          cat > 'settings.gradle' <<'TABSHIELD_V3_0'
           pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
           dependencyResolutionManagement { repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS); repositories { google(); mavenCentral() } }
           rootProject.name = 'TabShieldHybrid'
           include ':app'
-          TABSHIELD_SOURCE_0
+          TABSHIELD_V3_0
           mkdir -p .
-          cat > 'build.gradle' <<'TABSHIELD_SOURCE_1'
+          cat > 'build.gradle' <<'TABSHIELD_V3_1'
           plugins { id 'com.android.application' version '8.7.3' apply false }
-          TABSHIELD_SOURCE_1
+          TABSHIELD_V3_1
           mkdir -p app
-          cat > 'app/build.gradle' <<'TABSHIELD_SOURCE_2'
+          cat > 'app/build.gradle' <<'TABSHIELD_V3_2'
           plugins { id 'com.android.application' }
           android {
               namespace 'fr.tabshield.hybrid'
@@ -44,16 +44,17 @@ jobs:
                   applicationId 'fr.tabshield.hybrid'
                   minSdk 26
                   targetSdk 34
-                  versionCode 2
-                  versionName '0.2'
+                  versionCode 3
+                  versionName '0.3'
               }
               compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
           }
-          TABSHIELD_SOURCE_2
+          TABSHIELD_V3_2
           mkdir -p app/src/main
-          cat > 'app/src/main/AndroidManifest.xml' <<'TABSHIELD_SOURCE_3'
+          cat > 'app/src/main/AndroidManifest.xml' <<'TABSHIELD_V3_3'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
               <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
               <queries>
                   <package android:name="net.openvpn.openvpn" />
                   <package android:name="de.blinkt.openvpn" />
@@ -65,9 +66,9 @@ jobs:
                   </activity>
               </application>
           </manifest>
-          TABSHIELD_SOURCE_3
+          TABSHIELD_V3_3
           mkdir -p app/src/main/java/fr/tabshield/hybrid
-          cat > 'app/src/main/java/fr/tabshield/hybrid/Catalog.java' <<'TABSHIELD_SOURCE_4'
+          cat > 'app/src/main/java/fr/tabshield/hybrid/Catalog.java' <<'TABSHIELD_V3_4'
           package fr.tabshield.hybrid;
           
           import java.util.*;
@@ -76,6 +77,7 @@ jobs:
           final class Catalog {
               static final class Relay {
                   final String host, ip, country, code, profile;
+                  String logType="Non précisée";
                   final long ping, speed, score;
                   Relay(String host, String ip, String country, String code, long ping, long speed, long score, String profile) {
                       this.host=host; this.ip=ip; this.country=country; this.code=code; this.ping=ping; this.speed=speed; this.score=score; this.profile=profile;
@@ -125,6 +127,11 @@ jobs:
                       String cfg;
                       try{cfg=new String(r.config(),StandardCharsets.UTF_8);}catch(IllegalArgumentException e){report.invalid64++;continue;}
                       if(!java.util.regex.Pattern.compile("(?im)^\\s*remote\\s+\\S+").matcher(cfg).find() || !java.util.regex.Pattern.compile("(?is)<ca\\s*>.*?</ca\\s*>").matcher(cfg).find()){report.invalidConfig++;continue;}
+                      // LogType is the fixed column immediately before Operator and Message in the official format.
+                      if(cols.getOrDefault("LogType",-1)==11) {
+                          String[] prefix=line.split(",",13);
+                          if(prefix.length>=13) r.logType=prefix[11].replace("\"","").trim();
+                      }
                       report.relays.add(r);
                   }
                   if(cols.isEmpty())throw new IllegalArgumentException("Catalogue VPN Gate introuvable");
@@ -136,15 +143,19 @@ jobs:
                   result.sort(Comparator.comparingLong((Relay r)->r.score).reversed().thenComparingLong(r->r.ping)); return result;
               }
           }
-          TABSHIELD_SOURCE_4
+          TABSHIELD_V3_4
           mkdir -p app/src/main/java/fr/tabshield/hybrid
-          cat > 'app/src/main/java/fr/tabshield/hybrid/MainActivity.java' <<'TABSHIELD_SOURCE_5'
+          cat > 'app/src/main/java/fr/tabshield/hybrid/MainActivity.java' <<'TABSHIELD_V3_5'
           package fr.tabshield.hybrid;
           
           import android.app.*;
           import android.os.*;
           import android.content.*;
           import android.net.Uri;
+          import android.net.ConnectivityManager;
+          import android.net.NetworkCapabilities;
+          import android.provider.Settings;
+          import org.json.JSONObject;
           import android.graphics.Color;
           import android.graphics.Typeface;
           import android.widget.*;
@@ -165,6 +176,9 @@ jobs:
               private TextView status;
               private Spinner country;
               private Button refresh;
+              private Spinner sort;
+              private TextView ipStatus, vpnStatus;
+              private String beforeIp="", beforeCountry="";
               private byte[] pending;
               private boolean loaded=false;
               private String diagnostics="";
@@ -175,12 +189,14 @@ jobs:
                   ScrollView scroll=new ScrollView(this); scroll.setFillViewport(true); scroll.setBackgroundColor(BG);
                   root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setPadding(dp(20),dp(20),dp(20),dp(28));scroll.addView(root);setContentView(scroll);
                   addText(root,"TABSHIELD  /  HYBRID",26,TEAL,true);
-                  addText(root,"Sélecteur de relais VPN • v0.2",15,MUTED,false);
-                  addText(root,"Le tunnel est établi par OpenVPN ou WireGuard. TabShield n'affiche pas d'état de connexion supposé.",15,WHITE,false);
+                  addText(root,"Gestionnaire VPN et diagnostics • v0.3",15,MUTED,false);
+                  addText(root,"OpenVPN / WireGuard établissent le tunnel. TabShield vérifie le réseau Android et l’IP observée, sans prétendre contrôler le tunnel.",15,WHITE,false);
                   addText(root,"01  •  Relais publics",21,WHITE,true);
                   addText(root,"VPN Gate : serveurs bénévoles, sans abonnement. Journaux possibles. À éviter pour les connexions sensibles.",14,MUTED,false);
                   country=new Spinner(this);ArrayAdapter<String> adapter=new ArrayAdapter<>(this,android.R.layout.simple_spinner_item,names);adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);country.setAdapter(adapter);root.addView(country);country.setSelection(0);
                   country.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){public void onItemSelected(AdapterView<?> p,View v,int pos,long id){render();}public void onNothingSelected(AdapterView<?> p){}});
+                  sort=new Spinner(this);ArrayAdapter<String> sa=new ArrayAdapter<>(this,android.R.layout.simple_spinner_item,new String[]{"Score VPN Gate","Débit déclaré décroissant","Ping déclaré croissant"});sa.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);sort.setAdapter(sa);root.addView(sort);
+                  sort.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){public void onItemSelected(AdapterView<?> p,View v,int pos,long id){render();}public void onNothingSelected(AdapterView<?> p){}});
                   refresh=button(root,"Actualiser les relais VPN Gate",v->fetch());
                   status=addText(root,"Catalogue non chargé. Appuie sur Actualiser.",14,MUTED,false);
                   results=new LinearLayout(this);results.setOrientation(LinearLayout.VERTICAL);root.addView(results);
@@ -190,39 +206,76 @@ jobs:
                   addText(root,"02  •  Serveur personnel",21,WHITE,true);
                   addText(root,"Si tu possèdes un serveur distant, importe son fichier .conf dans WireGuard ou .ovpn dans OpenVPN. Garde tes clés privées dans le client, jamais dans un dépôt public.",15,MUTED,false);
                   button(root,"Ouvrir WireGuard",v->launch("com.wireguard.android","https://www.wireguard.com/install/"));
+                  button(root,"Vérifier mes crédits Google Developer",v->browser("https://developers.google.com/profile/u/me"));
+                  button(root,"Console Google Cloud — serveur personnel",v->browser("https://console.cloud.google.com/compute/instances"));
+                  addText(root,"Un serveur personnel doit être provisionné séparément. Les crédits et frais réseau dépendent du compte. Ne crée pas de VM avant de vérifier la facturation.",14,MUTED,false);
                   addText(root,"03  •  Vérifier la connexion",21,WHITE,true);
+                  vpnStatus=addText(root,"État réseau Android non vérifié",14,WHITE,false);
+                  ipStatus=addText(root,"IP publique non vérifiée",15,TEAL,false);
+                  button(root,"Mémoriser IP de référence (VPN déconnecté)",v->checkIp(true));
+                  button(root,"Tester mon IP et le pays de sortie",v->checkIp(false));
                   button(root,"Vérifier mon IP publique dans le navigateur",v->browser("https://ipinfo.io/"));
                   addText(root,"Le site de vérification reçoit ton IP. Compare le pays avant et après connexion. Vérifie également IPv6 et DNS avec un test adapté. Le VPN ne modifie pas le GPS.",14,MUTED,false);
+                  button(root,"Tester les résolveurs DNS (navigateur)",v->browser("https://www.dnsleaktest.com/"));
+                  button(root,"Tester IPv6 (navigateur)",v->browser("https://test-ipv6.com/"));
+                  addText(root,"Compare les résultats DNS/IPv6 avant et après connexion. Un test IP seul ne prouve pas l’absence de fuite. Les sites de test voient ton IP.",14,MUTED,false);
+                  button(root,"Configurer le Kill Switch Android",v->killSwitch());
                   button(root,"Politique de journalisation VPN Gate",v->browser("https://www.vpngate.net/en/about_abuse.aspx"));
-                  if(state!=null) pending=state.getByteArray("pending");
+                  if(state!=null){pending=state.getByteArray("pending");beforeIp=state.getString("beforeIp", "");beforeCountry=state.getString("beforeCountry", "");}
+                  updateVpnStatus();
               }
               private int dp(int x){return Math.round(x*getResources().getDisplayMetrics().density);}
               private TextView addText(LinearLayout parent,String text,int size,int color,boolean bold){TextView t=new TextView(this);t.setText(text);t.setTextColor(color);t.setTextSize(size);if(bold)t.setTypeface(null,Typeface.BOLD);t.setPadding(0,dp(9),0,dp(7));parent.addView(t);return t;}
               private Button button(LinearLayout parent,String label,View.OnClickListener action){Button b=new Button(this);b.setText(label);b.setAllCaps(false);b.setOnClickListener(action);parent.addView(b,new LinearLayout.LayoutParams(-1,-2));return b;}
               private void fetch(){refresh.setEnabled(false);status.setText("Chargement du catalogue HTTPS…");results.removeAllViews();loaded=false;relays.clear();
                   new Thread(()->{try{
-                      HttpsURLConnection c=(HttpsURLConnection)new URL(API).openConnection();c.setInstanceFollowRedirects(false);c.setConnectTimeout(15000);c.setReadTimeout(20000);c.setRequestProperty("User-Agent","TabShield-Hybrid/0.2");
+                      HttpsURLConnection c=(HttpsURLConnection)new URL(API).openConnection();c.setInstanceFollowRedirects(false);c.setConnectTimeout(15000);c.setReadTimeout(20000);c.setRequestProperty("User-Agent","TabShield-Hybrid/0.3");
                       String raw;try{if(c.getResponseCode()!=200)throw new IOException("HTTP "+c.getResponseCode());try(InputStream in=c.getInputStream();ByteArrayOutputStream out=new ByteArrayOutputStream()){byte[] b=new byte[8192];int n;while((n=in.read(b))!=-1){if(out.size()+n>16*1024*1024)throw new IOException("Catalogue trop volumineux");out.write(b,0,n);}raw=out.toString("UTF-8");}}finally{c.disconnect();}
                       Catalog.Report report=Catalog.inspect(raw);runOnUiThread(()->{if(isDestroyed())return;relays=report.relays;diagnostics=report.summary();loaded=true;refresh.setEnabled(true);render();});
                   }catch(Exception e){runOnUiThread(()->{if(isDestroyed())return;refresh.setEnabled(true);status.setText("Catalogue indisponible : "+e.getClass().getSimpleName()+" : "+e.getMessage()+". Réessaie ou ouvre le site officiel.");button(results,"Site VPN Gate",v->browser("https://www.vpngate.net/en/"));});}}).start();
               }
-              private void render(){if(results==null||!loaded)return;results.removeAllViews();List<Catalog.Relay> list=Catalog.select(relays,codes[country.getSelectedItemPosition()]);status.setText(list.size()+" relais dans le pays choisi / "+relays.size()+" dans le catalogue. Disponibilité non testée.");
+              private void render(){if(results==null||!loaded)return;results.removeAllViews();List<Catalog.Relay> list=Catalog.select(relays,codes[country.getSelectedItemPosition()]);if(sort!=null&&sort.getSelectedItemPosition()==1)list.sort(Comparator.comparingLong((Catalog.Relay r)->r.speed).reversed());
+                  if(sort!=null&&sort.getSelectedItemPosition()==2)list.sort(Comparator.comparingLong((Catalog.Relay r)->r.ping));
+                  status.setText(list.size()+" relais dans le pays choisi / "+relays.size()+" dans le catalogue. Disponibilité non testée.");
                   if(list.isEmpty()){addText(results,relays.isEmpty()?"Aucun profil exploitable. "+diagnostics:"Aucun relais dans ce pays. "+diagnostics,15,MUTED,false);return;}
                   int count=0;for(Catalog.Relay r:list){if(count++>=80)break;LinearLayout p=new LinearLayout(this);p.setOrientation(LinearLayout.VERTICAL);p.setBackgroundColor(PANEL);p.setPadding(dp(12),dp(5),dp(12),dp(8));LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.setMargins(0,dp(5),0,dp(5));results.addView(p,lp);
                       addText(p,r.country+"  •  "+r.ip,17,WHITE,true);addText(p,"Ping déclaré : "+(r.ping==Long.MAX_VALUE?"?":r.ping+" ms")+"  |  Débit déclaré : "+String.format(Locale.FRANCE,"%.1f",r.speed/1000000.0)+" Mb/s",13,MUTED,false);
-                      button(p,"Exporter le profil .ovpn",v->confirm(r));}
-                  if(list.size()>80)addText(results,"80 premiers relais affichés, classés par score VPN Gate.",13,MUTED,false);
+                      addText(p,"Journalisation déclarée : "+r.logType+" (non auditée).",13,MUTED,false);
+                      TextView probe=addText(p,"Disponibilité non testée",13,MUTED,false);
+                      button(p,"Tester la disponibilité TCP",v->{v.setEnabled(false);probe.setText("Test en cours…");new Thread(()->{String result=Probe.test(r);runOnUiThread(()->{if(!isDestroyed()){probe.setText(result);v.setEnabled(true);}});}).start();});
+                      button(p,"Exporter et ouvrir dans OpenVPN",v->confirm(r));}
+                  if(list.size()>80)addText(results,"80 premiers relais affichés selon le tri choisi.",13,MUTED,false);
               }
               private void confirm(Catalog.Relay r){new AlertDialog.Builder(this).setTitle("Relais public — "+r.country).setMessage("Le serveur est exploité par un bénévole. Des journaux peuvent être conservés. Le pays et le débit ne sont pas vérifiés. Évite les opérations sensibles. Importer ensuite ce profil dans OpenVPN sans désactiver la validation des certificats.").setNegativeButton("Annuler",null).setPositiveButton("Exporter",(d,w)->{pending=r.config();Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT);i.setType("application/octet-stream");i.addCategory(Intent.CATEGORY_OPENABLE);i.putExtra(Intent.EXTRA_TITLE,"TabShield-"+r.code+"-"+r.ip.replace(':','-')+".ovpn");try{startActivityForResult(i,EXPORT);}catch(ActivityNotFoundException e){pending=null;toast("Sélecteur de fichiers indisponible");}}).show();}
-              @Override protected void onSaveInstanceState(Bundle out){super.onSaveInstanceState(out);if(pending!=null&&pending.length<300000)out.putByteArray("pending",pending);}
-              @Override protected void onActivityResult(int request,int result,Intent data){super.onActivityResult(request,result,data);if(request!=EXPORT)return;try{if(result==RESULT_OK&&data!=null&&data.getData()!=null&&pending!=null){try(OutputStream out=getContentResolver().openOutputStream(data.getData(),"wt")){if(out==null)throw new IOException();out.write(pending);}new AlertDialog.Builder(this).setTitle("Profil exporté").setMessage("Dans OpenVPN Connect, choisis Import Profile → File, sélectionne ce fichier puis connecte-toi. Vérifie ensuite ton IP.").setNegativeButton("Fermer",null).setPositiveButton("Ouvrir OpenVPN",(d,w)->launch("net.openvpn.openvpn","https://play.google.com/store/apps/details?id=net.openvpn.openvpn")).show();}else if(result==RESULT_OK){toast("Profil perdu, exporte-le de nouveau.");}}catch(Exception e){toast("Échec de l'écriture du profil");}finally{pending=null;}}
+              @Override protected void onSaveInstanceState(Bundle out){super.onSaveInstanceState(out);out.putString("beforeIp",beforeIp);out.putString("beforeCountry",beforeCountry);if(pending!=null&&pending.length<300000)out.putByteArray("pending",pending);}
+              @Override protected void onActivityResult(int request,int result,Intent data){super.onActivityResult(request,result,data);if(request!=EXPORT)return;try{if(result==RESULT_OK&&data!=null&&data.getData()!=null&&pending!=null){try(OutputStream out=getContentResolver().openOutputStream(data.getData(),"wt")){if(out==null)throw new IOException();out.write(pending);}new AlertDialog.Builder(this).setTitle("Profil exporté").setMessage("TabShield va tenter de transmettre le fichier directement à OpenVPN. Si le client affiche son accueil, utilise Upload File et sélectionne le fichier enregistré.").setNegativeButton("Fermer",null).setPositiveButton("Importer dans OpenVPN",(d,w)->openProfile(data.getData())).show();}else if(result==RESULT_OK){toast("Profil perdu, exporte-le de nouveau.");}}catch(Exception e){toast("Échec de l'écriture du profil");}finally{pending=null;}}
+          
+              private void openProfile(Uri uri){
+                  Intent i=new Intent(Intent.ACTION_VIEW);i.setDataAndType(uri,"application/x-openvpn-profile");i.setPackage("net.openvpn.openvpn");i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);i.setClipData(ClipData.newRawUri("Profil VPN",uri));
+                  try{startActivity(i);}catch(Exception e){toast("Import direct indisponible : utilise Upload File.");launch("net.openvpn.openvpn","https://play.google.com/store/apps/details?id=net.openvpn.openvpn");}
+              }
+              @Override protected void onResume(){super.onResume();updateVpnStatus();}
+              private boolean vpnSeen(){try{ConnectivityManager cm=(ConnectivityManager)getSystemService(CONNECTIVITY_SERVICE);NetworkCapabilities c=cm.getNetworkCapabilities(cm.getActiveNetwork());return c!=null&&c.hasTransport(NetworkCapabilities.TRANSPORT_VPN);}catch(Exception e){return false;}}
+              private void updateVpnStatus(){if(vpnStatus!=null)vpnStatus.setText(vpnSeen()?"Android : réseau VPN actif pour TabShield (client non identifié).":"Android : réseau VPN non détecté pour TabShield.");}
+              private void checkIp(boolean baseline){
+                  if(baseline&&vpnSeen()){toast("Déconnecte ton VPN avant de mémoriser la référence.");return;}
+                  new AlertDialog.Builder(this).setTitle("Vérification IP via IPinfo").setMessage("La requête HTTPS transmet ton IP publique au service ipinfo.io. Aucun résultat n’est envoyé à TabShield ni conservé sur disque. Vérifier maintenant ?").setNegativeButton("Annuler",null).setPositiveButton("Vérifier",(d,w)->{
+                      ipStatus.setText("Vérification HTTPS…");boolean vpnBefore=vpnSeen();
+                      new Thread(()->{try{HttpsURLConnection c=(HttpsURLConnection)new URL("https://ipinfo.io/json").openConnection();c.setInstanceFollowRedirects(false);c.setConnectTimeout(10000);c.setReadTimeout(10000);String raw;
+                          try{if(c.getResponseCode()!=200)throw new IOException("HTTP "+c.getResponseCode());try(InputStream in=c.getInputStream();ByteArrayOutputStream out=new ByteArrayOutputStream()){byte[] buf=new byte[2048];int n;while((n=in.read(buf))!=-1){if(out.size()+n>65536)throw new IOException("Réponse trop grande");out.write(buf,0,n);}raw=out.toString("UTF-8");}}finally{c.disconnect();}
+                          JSONObject j=new JSONObject(raw);String ip=j.getString("ip"),cc=j.getString("country");if(!ip.matches("[0-9a-fA-F:.]+")||!cc.matches("[A-Z]{2}"))throw new IOException("Réponse inattendue");
+                          runOnUiThread(()->{if(isDestroyed())return;updateVpnStatus();boolean vpnNow=vpnSeen();if(baseline){if(vpnBefore||vpnNow){ipStatus.setText("Référence refusée : VPN détecté pendant le test.");return;}beforeIp=ip;beforeCountry=cc;}String cmp=beforeIp.isEmpty()?"Aucune référence mémorisée.":(beforeIp.equals(ip)?"IP identique à la référence.":"IP différente de la référence ("+beforeCountry+").");String chosen=codes[country.getSelectedItemPosition()];ipStatus.setText("IP observée : "+ip+" • Pays : "+cc+"\n"+(baseline?"Référence mémorisée. ":"")+cmp+"\n"+(chosen.equals("ALL")?"":(chosen.equals(cc)?"Pays sélectionné correspondant. ":"Pays différent de la sélection. "))+(vpnBefore!=vpnNow?"Réseau changé pendant le test : recommencer. ":"")+"Ce résultat ne prouve pas l’absence de fuites.");});
+                      }catch(Exception e){runOnUiThread(()->{if(!isDestroyed())ipStatus.setText("Test indisponible : "+e.getClass().getSimpleName()+". Utilise le navigateur.");});}}).start();
+                  }).show();
+              }
+              private void killSwitch(){new AlertDialog.Builder(this).setTitle("Protection Android").setMessage("Dans les paramètres VPN, ouvre la roue dentée du client choisi (OpenVPN Connect ou WireGuard), active VPN permanent puis Bloquer les connexions sans VPN si disponible. Cela peut couper Internet quand le tunnel est arrêté. Pour changer de client, désactive d’abord le verrou de l’ancien. TabShield ne peut pas changer ce réglage à ta place.").setNegativeButton("Fermer",null).setPositiveButton("Paramètres VPN",(d,w)->{try{startActivity(new Intent(Settings.ACTION_VPN_SETTINGS));}catch(Exception e){toast("Ouvre Paramètres > Connexions > Plus de paramètres de connexion > VPN.");}}).show();}
               private void launch(String pkg,String fallback){Intent i=getPackageManager().getLaunchIntentForPackage(pkg);if(i!=null)startActivity(i);else browser(fallback);}
               private void browser(String url){try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(url)));}catch(ActivityNotFoundException e){toast("Navigateur indisponible");}}
               private void toast(String text){Toast.makeText(this,text,Toast.LENGTH_LONG).show();}
           }
-          TABSHIELD_SOURCE_5
+          TABSHIELD_V3_5
           mkdir -p tests
-          cat > 'tests/CatalogTest.java' <<'TABSHIELD_SOURCE_6'
+          cat > 'tests/CatalogTest.java' <<'TABSHIELD_V3_6'
           package fr.tabshield.hybrid;
           import java.util.*;
           import java.nio.charset.StandardCharsets;
@@ -238,10 +291,52 @@ jobs:
             String cfg2=Base64.getEncoder().encodeToString("remote 192.0.2.1 1194\r\nclient\r\n<ca>\r\ntest only\r\n</ca>\r\n".getBytes(StandardCharsets.UTF_8));
             Catalog.Report report=Catalog.inspect(full+"a,192.0.2.1,10,20,10000000,United States,US,1,1,1,1,2weeks,operator,unescaped \"quote, comma,"+cfg2+"\r\n"+"b,192.0.2.2,10,20,10000000,Japan,JP,1,1,1,1,2weeks,operator,message,\r\n");
             if(report.rows!=2||report.relays.size()!=1||report.empty!=1)throw new AssertionError(report.summary());
-            System.out.println("CatalogTest OK: parsing, rejection, filtering, score sorting, CSV quotes");
+            if(!Probe.publicV4("8.8.8.8")||Probe.publicV4("127.0.0.1")||Probe.publicV4("10.1.2.3")||Probe.publicV4("169.254.169.254")||Probe.publicV4("100.64.1.1")||Probe.publicV4("999.1.1.1"))throw new AssertionError("IP filter");
+              String tcp=Base64.getEncoder().encodeToString("client\nremote 8.8.8.8 443\nproto tcp-client\n<ca>\ntest\n</ca>".getBytes(StandardCharsets.UTF_8));
+              Catalog.Relay tr=new Catalog.Relay("test","8.8.8.8","USA","US",1,1,1,tcp);
+              if(Probe.tcpPort(tr)!=443||Probe.tcpPort(x.get(0))!=-1)throw new AssertionError("TCP/UDP distinction");
+              System.out.println("CatalogTest OK: parsing, rejection, filtering, score sorting, CSV quotes");
            }
           }
-          TABSHIELD_SOURCE_6
+          TABSHIELD_V3_6
+          mkdir -p app/src/main/java/fr/tabshield/hybrid
+          cat > 'app/src/main/java/fr/tabshield/hybrid/Probe.java' <<'TABSHIELD_V3_7'
+          package fr.tabshield.hybrid;
+          import java.net.*;
+          import java.nio.charset.StandardCharsets;
+          import java.util.*;
+          final class Probe {
+              static int tcpPort(Catalog.Relay r) {
+                  String cfg=new String(r.config(),StandardCharsets.UTF_8);
+                  String proto="udp"; String remote=null;
+                  for(String l:cfg.split("\\r?\\n")) {
+                      String t=l.trim();
+                      if(t.startsWith("<")) break; // do not parse inline certificates
+                      String[] a=t.split("\\s+");
+                      if(a.length>=2&&a[0].equals("proto"))proto=a[1];
+                      if(a.length>=3&&a[0].equals("remote")&&remote==null)remote=t;
+                  }
+                  if(remote==null)return -1;
+                  String[] a=remote.split("\\s+");
+                  String mode=a.length>=4&&!a[3].startsWith("#")?a[3]:proto;
+                  if(!Arrays.asList("tcp","tcp-client","tcp4","tcp4-client","tcp6","tcp6-client").contains(mode))return -1;
+                  try { int p=Integer.parseInt(a[2]);return p>0&&p<=65535?p:-1; }catch(NumberFormatException e){return -1;}
+              }
+              static boolean publicV4(String ip){
+                  String[] a=ip.split("\\.",-1);if(a.length!=4)return false;
+                  int[] n=new int[4];try{for(int i=0;i<4;i++){if(!a[i].matches("0|[1-9][0-9]{0,2}"))return false;n[i]=Integer.parseInt(a[i]);if(n[i]>255)return false;}}catch(Exception e){return false;}
+                  int x=n[0],y=n[1];
+                  return !(x==0||x==10||x==127||x>=224||(x==100&&y>=64&&y<=127)||(x==169&&y==254)||(x==172&&y>=16&&y<=31)||(x==192&&(y==168||y==0||y==88))||(x==198&&(y==18||y==19||y==51))||(x==203&&y==0));
+              }
+              static String test(Catalog.Relay r){
+                  int port=tcpPort(r);if(port<0)return "UDP / profil non TCP : seul un vrai tunnel permet de confirmer la disponibilité.";
+                  if(!publicV4(r.ip))return "Adresse non admissible au test TCP.";
+                  long t=System.nanoTime();
+                  try(Socket socket=new Socket()){socket.connect(new InetSocketAddress(r.ip,port),3000);return "Port TCP joignable : "+((System.nanoTime()-t)/1000000)+" ms. Tunnel non testé.";}
+                  catch(Exception e){return "Port TCP non joignable depuis ce réseau. Tunnel non testé.";}
+              }
+          }
+          TABSHIELD_V3_7
       - name: Install Android SDK
         shell: bash
         run: |
@@ -256,13 +351,13 @@ jobs:
           echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
       - name: Test catalog parser
         run: |
-          javac -d /tmp/tabshield-tests app/src/main/java/fr/tabshield/hybrid/Catalog.java tests/CatalogTest.java
+          javac -d /tmp/tabshield-tests app/src/main/java/fr/tabshield/hybrid/Catalog.java app/src/main/java/fr/tabshield/hybrid/Probe.java tests/CatalogTest.java
           java -cp /tmp/tabshield-tests fr.tabshield.hybrid.CatalogTest
       - name: Build APK
         run: gradle --no-daemon :app:assembleDebug
       - uses: actions/upload-artifact@v4
         with:
-          name: TabShield-Hybrid-APK
+          name: TabShield-Hybrid-v0.3-APK
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 7
