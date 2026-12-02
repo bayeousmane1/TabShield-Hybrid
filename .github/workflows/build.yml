@@ -11,7 +11,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-java@v5
@@ -20,38 +20,50 @@ jobs:
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '8.9'
+          gradle-version: '8.13'
       - name: Reconstituer le projet Android
+        shell: bash
         run: |
-          mkdir -p .
-          cat > 'settings.gradle' <<'TABSHIELD_V3_0'
+          set -euo pipefail
+          mkdir -p '.'
+          cat > 'settings.gradle' <<'TABSHIELD_V4_0'
           pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
           dependencyResolutionManagement { repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS); repositories { google(); mavenCentral() } }
           rootProject.name = 'TabShieldHybrid'
           include ':app'
-          TABSHIELD_V3_0
-          mkdir -p .
-          cat > 'build.gradle' <<'TABSHIELD_V3_1'
-          plugins { id 'com.android.application' version '8.7.3' apply false }
-          TABSHIELD_V3_1
-          mkdir -p app
-          cat > 'app/build.gradle' <<'TABSHIELD_V3_2'
+          TABSHIELD_V4_0
+          mkdir -p '.'
+          cat > 'build.gradle' <<'TABSHIELD_V4_1'
+          plugins { id 'com.android.application' version '8.13.2' apply false }
+          TABSHIELD_V4_1
+          mkdir -p '.'
+          cat > 'gradle.properties' <<'TABSHIELD_V4_2'
+          android.useAndroidX=true
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          TABSHIELD_V4_2
+          mkdir -p 'app'
+          cat > 'app/build.gradle' <<'TABSHIELD_V4_3'
           plugins { id 'com.android.application' }
           android {
               namespace 'fr.tabshield.hybrid'
-              compileSdk 35
+              compileSdk 36
               defaultConfig {
-                  applicationId 'fr.tabshield.hybrid'
+                  applicationId 'fr.tabshield.hybrid.nativeengine'
                   minSdk 26
                   targetSdk 34
-                  versionCode 3
-                  versionName '0.3'
+                  versionCode 4
+                  versionName '0.4-beta'
               }
-              compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+              compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17; coreLibraryDesugaringEnabled true }
           }
-          TABSHIELD_V3_2
-          mkdir -p app/src/main
-          cat > 'app/src/main/AndroidManifest.xml' <<'TABSHIELD_V3_3'
+
+          dependencies {
+              implementation 'com.wireguard.android:tunnel:1.0.20260102'
+              coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.5'
+          }
+          TABSHIELD_V4_3
+          mkdir -p 'app/src/main'
+          cat > 'app/src/main/AndroidManifest.xml' <<'TABSHIELD_V4_4'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
               <uses-permission android:name="android.permission.INTERNET" />
               <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
@@ -60,20 +72,24 @@ jobs:
                   <package android:name="de.blinkt.openvpn" />
                   <package android:name="com.wireguard.android" />
               </queries>
-              <application android:label="TabShield Hybrid" android:theme="@android:style/Theme.Material.NoActionBar" android:allowBackup="false" android:usesCleartextTraffic="false" android:supportsRtl="true">
+              <application android:label="TabShield Native 0.4" android:theme="@android:style/Theme.Material.NoActionBar" android:allowBackup="false" android:usesCleartextTraffic="false" android:supportsRtl="true">
+                  <service android:name="com.wireguard.android.backend.GoBackend$VpnService" android:permission="android.permission.BIND_VPN_SERVICE" android:exported="false">
+                      <intent-filter><action android:name="android.net.VpnService" /></intent-filter>
+                      <meta-data android:name="android.net.VpnService.SUPPORTS_ALWAYS_ON" android:value="false" />
+                  </service>
                   <activity android:name=".MainActivity" android:exported="true">
                       <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
                   </activity>
               </application>
           </manifest>
-          TABSHIELD_V3_3
-          mkdir -p app/src/main/java/fr/tabshield/hybrid
-          cat > 'app/src/main/java/fr/tabshield/hybrid/Catalog.java' <<'TABSHIELD_V3_4'
+          TABSHIELD_V4_4
+          mkdir -p 'app/src/main/java/fr/tabshield/hybrid'
+          cat > 'app/src/main/java/fr/tabshield/hybrid/Catalog.java' <<'TABSHIELD_V4_5'
           package fr.tabshield.hybrid;
-          
+
           import java.util.*;
           import java.nio.charset.StandardCharsets;
-          
+
           final class Catalog {
               static final class Relay {
                   final String host, ip, country, code, profile;
@@ -143,11 +159,49 @@ jobs:
                   result.sort(Comparator.comparingLong((Relay r)->r.score).reversed().thenComparingLong(r->r.ping)); return result;
               }
           }
-          TABSHIELD_V3_4
-          mkdir -p app/src/main/java/fr/tabshield/hybrid
-          cat > 'app/src/main/java/fr/tabshield/hybrid/MainActivity.java' <<'TABSHIELD_V3_5'
+          TABSHIELD_V4_5
+          mkdir -p 'app/src/main/java/fr/tabshield/hybrid'
+          cat > 'app/src/main/java/fr/tabshield/hybrid/KeyVault.java' <<'TABSHIELD_V4_6'
           package fr.tabshield.hybrid;
-          
+
+          import android.content.Context;
+          import android.security.keystore.KeyGenParameterSpec;
+          import android.security.keystore.KeyProperties;
+          import android.util.AtomicFile;
+          import java.io.*;
+          import java.security.KeyStore;
+          import javax.crypto.KeyGenerator;
+          import javax.crypto.SecretKey;
+
+          /** AES key stays in AndroidKeyStore; only ciphertext goes to app-private storage. */
+          final class KeyVault {
+              private static final String ALIAS="tabshield.native.profile.aes.v1";
+              private final Context context;
+              KeyVault(Context c){context=c.getApplicationContext();}
+              private AtomicFile file(String slot){if(!slot.equals("profile")&&!slot.equals("draft"))throw new IllegalArgumentException();return new AtomicFile(new File(context.getNoBackupFilesDir(),slot+".enc"));}
+              private SecretKey key(boolean create)throws Exception{
+                  KeyStore ks=KeyStore.getInstance("AndroidKeyStore");ks.load(null);
+                  if(!ks.containsAlias(ALIAS)){
+                      if(!create||exists("profile")||exists("draft"))throw new IllegalStateException("Clé de stockage indisponible");
+                      KeyGenerator g=KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES,"AndroidKeyStore");
+                      g.init(new KeyGenParameterSpec.Builder(ALIAS,KeyProperties.PURPOSE_ENCRYPT|KeyProperties.PURPOSE_DECRYPT).setKeySize(256).setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).setRandomizedEncryptionRequired(true).build());return g.generateKey();
+                  }
+                  return (SecretKey)ks.getKey(ALIAS,null);
+              }
+              boolean exists(String slot){AtomicFile f=file(slot);return f.getBaseFile().exists()||new File(f.getBaseFile().getPath()+".bak").exists();}
+              void put(String slot,byte[] bytes)throws Exception{
+                  byte[] box=SecretEnvelope.seal(key(true),slot,bytes);AtomicFile f=file(slot);FileOutputStream stream=f.startWrite();
+                  try{stream.write(box);f.finishWrite(stream);}catch(Exception e){f.failWrite(stream);throw e;}
+              }
+              byte[] get(String slot)throws Exception{try(InputStream in=file(slot).openRead()){return SecretEnvelope.open(key(false),slot,read(in,ProfilePolicy.MAX_BYTES+29));}}
+              static byte[] read(InputStream in,int max)throws IOException{if(in==null)throw new IOException();ByteArrayOutputStream out=new ByteArrayOutputStream();byte[] b=new byte[4096];int n;try{while((n=in.read(b))!=-1){if(out.size()+n>max)throw new IOException("Fichier trop grand");out.write(b,0,n);}return out.toByteArray();}finally{java.util.Arrays.fill(b,(byte)0);}}
+              void erase()throws Exception{file("profile").delete();file("draft").delete();KeyStore ks=KeyStore.getInstance("AndroidKeyStore");ks.load(null);ks.deleteEntry(ALIAS);}
+          }
+          TABSHIELD_V4_6
+          mkdir -p 'app/src/main/java/fr/tabshield/hybrid'
+          cat > 'app/src/main/java/fr/tabshield/hybrid/MainActivity.java' <<'TABSHIELD_V4_7'
+          package fr.tabshield.hybrid;
+
           import android.app.*;
           import android.os.*;
           import android.content.*;
@@ -165,10 +219,11 @@ jobs:
           import javax.net.ssl.HttpsURLConnection;
           import java.nio.charset.StandardCharsets;
           import java.util.*;
-          
+
           public class MainActivity extends Activity {
               private static final String API="https://www.vpngate.net/api/iphone/";
               private static final int EXPORT=42;
+              private NativePanel nativePanel;
               private final String[] codes={"US","CA","GB","FR","DE","NL","CH","JP","KR","ALL"};
               private final String[] names={"États-Unis (US)","Canada","Royaume-Uni","France","Allemagne","Pays-Bas","Suisse","Japon","Corée du Sud","Tous les pays"};
               private List<Catalog.Relay> relays=new ArrayList<>();
@@ -187,11 +242,14 @@ jobs:
                   super.onCreate(state);
                   getWindow().setStatusBarColor(BG);getWindow().setNavigationBarColor(BG);
                   ScrollView scroll=new ScrollView(this); scroll.setFillViewport(true); scroll.setBackgroundColor(BG);
-                  root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setPadding(dp(20),dp(20),dp(20),dp(28));scroll.addView(root);setContentView(scroll);
+                  root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setPadding(dp(20),dp(20),dp(20),dp(28));android.widget.FrameLayout canvas=new android.widget.FrameLayout(this);
+                  int max=dp(900); int available=getResources().getDisplayMetrics().widthPixels;
+                  canvas.addView(root,new android.widget.FrameLayout.LayoutParams(Math.min(max,available),-2,Gravity.TOP|Gravity.CENTER_HORIZONTAL));scroll.addView(canvas);setContentView(scroll);
                   addText(root,"TABSHIELD  /  HYBRID",26,TEAL,true);
-                  addText(root,"Gestionnaire VPN et diagnostics • v0.3",15,MUTED,false);
-                  addText(root,"OpenVPN / WireGuard établissent le tunnel. TabShield vérifie le réseau Android et l’IP observée, sans prétendre contrôler le tunnel.",15,WHITE,false);
-                  addText(root,"01  •  Relais publics",21,WHITE,true);
+                  addText(root,"NATIVE ENGINE   •   v0.4 BÊTA",15,MUTED,false);
+                  addText(root,"WireGuard intégré pour les profils personnels. OpenVPN externe pour les relais publics.",15,WHITE,false);
+                  nativePanel=new NativePanel(this,root);
+                  addText(root,"02  •  Relais publics",21,WHITE,true);
                   addText(root,"VPN Gate : serveurs bénévoles, sans abonnement. Journaux possibles. À éviter pour les connexions sensibles.",14,MUTED,false);
                   country=new Spinner(this);ArrayAdapter<String> adapter=new ArrayAdapter<>(this,android.R.layout.simple_spinner_item,names);adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);country.setAdapter(adapter);root.addView(country);country.setSelection(0);
                   country.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){public void onItemSelected(AdapterView<?> p,View v,int pos,long id){render();}public void onNothingSelected(AdapterView<?> p){}});
@@ -203,13 +261,14 @@ jobs:
                   button(root,"Ouvrir le catalogue officiel VPN Gate",v->browser("https://www.vpngate.net/en/"));
                   button(root,"Ouvrir OpenVPN Connect",v->launch("net.openvpn.openvpn","https://play.google.com/store/apps/details?id=net.openvpn.openvpn"));
                   button(root,"Ouvrir OpenVPN for Android (alternative)",v->launch("de.blinkt.openvpn","https://play.google.com/store/apps/details?id=de.blinkt.openvpn"));
-                  addText(root,"02  •  Serveur personnel",21,WHITE,true);
-                  addText(root,"Si tu possèdes un serveur distant, importe son fichier .conf dans WireGuard ou .ovpn dans OpenVPN. Garde tes clés privées dans le client, jamais dans un dépôt public.",15,MUTED,false);
+                  addText(root,"03  •  Cloud & serveur personnel",21,WHITE,true);
+                  addText(root,"Prépare le serveur avec la clé publique générée dans le moteur natif. WireGuard externe reste disponible en secours.",15,MUTED,false);
                   button(root,"Ouvrir WireGuard",v->launch("com.wireguard.android","https://www.wireguard.com/install/"));
                   button(root,"Vérifier mes crédits Google Developer",v->browser("https://developers.google.com/profile/u/me"));
+                  button(root,"Facturation et crédits Google Cloud",v->browser("https://console.cloud.google.com/billing"));
                   button(root,"Console Google Cloud — serveur personnel",v->browser("https://console.cloud.google.com/compute/instances"));
                   addText(root,"Un serveur personnel doit être provisionné séparément. Les crédits et frais réseau dépendent du compte. Ne crée pas de VM avant de vérifier la facturation.",14,MUTED,false);
-                  addText(root,"03  •  Vérifier la connexion",21,WHITE,true);
+                  addText(root,"04  •  Vérifier la connexion",21,WHITE,true);
                   vpnStatus=addText(root,"État réseau Android non vérifié",14,WHITE,false);
                   ipStatus=addText(root,"IP publique non vérifiée",15,TEAL,false);
                   button(root,"Mémoriser IP de référence (VPN déconnecté)",v->checkIp(true));
@@ -226,10 +285,10 @@ jobs:
               }
               private int dp(int x){return Math.round(x*getResources().getDisplayMetrics().density);}
               private TextView addText(LinearLayout parent,String text,int size,int color,boolean bold){TextView t=new TextView(this);t.setText(text);t.setTextColor(color);t.setTextSize(size);if(bold)t.setTypeface(null,Typeface.BOLD);t.setPadding(0,dp(9),0,dp(7));parent.addView(t);return t;}
-              private Button button(LinearLayout parent,String label,View.OnClickListener action){Button b=new Button(this);b.setText(label);b.setAllCaps(false);b.setOnClickListener(action);parent.addView(b,new LinearLayout.LayoutParams(-1,-2));return b;}
+              private Button button(LinearLayout parent,String label,View.OnClickListener action){Button b=new Button(this);b.setText(label);b.setAllCaps(false);b.setTextColor(WHITE);android.graphics.drawable.GradientDrawable bg=new android.graphics.drawable.GradientDrawable();bg.setColor(0xff25455e);bg.setCornerRadius(dp(10));b.setBackground(bg);b.setMinHeight(dp(46));b.setOnClickListener(action);LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.setMargins(0,dp(4),0,dp(4));parent.addView(b,lp);return b;}
               private void fetch(){refresh.setEnabled(false);status.setText("Chargement du catalogue HTTPS…");results.removeAllViews();loaded=false;relays.clear();
                   new Thread(()->{try{
-                      HttpsURLConnection c=(HttpsURLConnection)new URL(API).openConnection();c.setInstanceFollowRedirects(false);c.setConnectTimeout(15000);c.setReadTimeout(20000);c.setRequestProperty("User-Agent","TabShield-Hybrid/0.3");
+                      HttpsURLConnection c=(HttpsURLConnection)new URL(API).openConnection();c.setInstanceFollowRedirects(false);c.setConnectTimeout(15000);c.setReadTimeout(20000);c.setRequestProperty("User-Agent","TabShield-Hybrid/0.4");
                       String raw;try{if(c.getResponseCode()!=200)throw new IOException("HTTP "+c.getResponseCode());try(InputStream in=c.getInputStream();ByteArrayOutputStream out=new ByteArrayOutputStream()){byte[] b=new byte[8192];int n;while((n=in.read(b))!=-1){if(out.size()+n>16*1024*1024)throw new IOException("Catalogue trop volumineux");out.write(b,0,n);}raw=out.toString("UTF-8");}}finally{c.disconnect();}
                       Catalog.Report report=Catalog.inspect(raw);runOnUiThread(()->{if(isDestroyed())return;relays=report.relays;diagnostics=report.summary();loaded=true;refresh.setEnabled(true);render();});
                   }catch(Exception e){runOnUiThread(()->{if(isDestroyed())return;refresh.setEnabled(true);status.setText("Catalogue indisponible : "+e.getClass().getSimpleName()+" : "+e.getMessage()+". Réessaie ou ouvre le site officiel.");button(results,"Site VPN Gate",v->browser("https://www.vpngate.net/en/"));});}}).start();
@@ -248,13 +307,14 @@ jobs:
               }
               private void confirm(Catalog.Relay r){new AlertDialog.Builder(this).setTitle("Relais public — "+r.country).setMessage("Le serveur est exploité par un bénévole. Des journaux peuvent être conservés. Le pays et le débit ne sont pas vérifiés. Évite les opérations sensibles. Importer ensuite ce profil dans OpenVPN sans désactiver la validation des certificats.").setNegativeButton("Annuler",null).setPositiveButton("Exporter",(d,w)->{pending=r.config();Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT);i.setType("application/octet-stream");i.addCategory(Intent.CATEGORY_OPENABLE);i.putExtra(Intent.EXTRA_TITLE,"TabShield-"+r.code+"-"+r.ip.replace(':','-')+".ovpn");try{startActivityForResult(i,EXPORT);}catch(ActivityNotFoundException e){pending=null;toast("Sélecteur de fichiers indisponible");}}).show();}
               @Override protected void onSaveInstanceState(Bundle out){super.onSaveInstanceState(out);out.putString("beforeIp",beforeIp);out.putString("beforeCountry",beforeCountry);if(pending!=null&&pending.length<300000)out.putByteArray("pending",pending);}
-              @Override protected void onActivityResult(int request,int result,Intent data){super.onActivityResult(request,result,data);if(request!=EXPORT)return;try{if(result==RESULT_OK&&data!=null&&data.getData()!=null&&pending!=null){try(OutputStream out=getContentResolver().openOutputStream(data.getData(),"wt")){if(out==null)throw new IOException();out.write(pending);}new AlertDialog.Builder(this).setTitle("Profil exporté").setMessage("TabShield va tenter de transmettre le fichier directement à OpenVPN. Si le client affiche son accueil, utilise Upload File et sélectionne le fichier enregistré.").setNegativeButton("Fermer",null).setPositiveButton("Importer dans OpenVPN",(d,w)->openProfile(data.getData())).show();}else if(result==RESULT_OK){toast("Profil perdu, exporte-le de nouveau.");}}catch(Exception e){toast("Échec de l'écriture du profil");}finally{pending=null;}}
-          
+              @Override protected void onActivityResult(int request,int result,Intent data){super.onActivityResult(request,result,data);if(nativePanel!=null&&nativePanel.result(request,result,data))return;if(request!=EXPORT)return;try{if(result==RESULT_OK&&data!=null&&data.getData()!=null&&pending!=null){try(OutputStream out=getContentResolver().openOutputStream(data.getData(),"wt")){if(out==null)throw new IOException();out.write(pending);}new AlertDialog.Builder(this).setTitle("Profil exporté").setMessage("TabShield va tenter de transmettre le fichier directement à OpenVPN. Si le client affiche son accueil, utilise Upload File et sélectionne le fichier enregistré.").setNegativeButton("Fermer",null).setPositiveButton("Importer dans OpenVPN",(d,w)->openProfile(data.getData())).show();}else if(result==RESULT_OK){toast("Profil perdu, exporte-le de nouveau.");}}catch(Exception e){toast("Échec de l'écriture du profil");}finally{pending=null;}}
+
               private void openProfile(Uri uri){
                   Intent i=new Intent(Intent.ACTION_VIEW);i.setDataAndType(uri,"application/x-openvpn-profile");i.setPackage("net.openvpn.openvpn");i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);i.setClipData(ClipData.newRawUri("Profil VPN",uri));
                   try{startActivity(i);}catch(Exception e){toast("Import direct indisponible : utilise Upload File.");launch("net.openvpn.openvpn","https://play.google.com/store/apps/details?id=net.openvpn.openvpn");}
               }
-              @Override protected void onResume(){super.onResume();updateVpnStatus();}
+              @Override protected void onResume(){super.onResume();updateVpnStatus();if(nativePanel!=null)nativePanel.resume();}
+              @Override protected void onPause(){if(nativePanel!=null)nativePanel.pause();super.onPause();}
               private boolean vpnSeen(){try{ConnectivityManager cm=(ConnectivityManager)getSystemService(CONNECTIVITY_SERVICE);NetworkCapabilities c=cm.getNetworkCapabilities(cm.getActiveNetwork());return c!=null&&c.hasTransport(NetworkCapabilities.TRANSPORT_VPN);}catch(Exception e){return false;}}
               private void updateVpnStatus(){if(vpnStatus!=null)vpnStatus.setText(vpnSeen()?"Android : réseau VPN actif pour TabShield (client non identifié).":"Android : réseau VPN non détecté pour TabShield.");}
               private void checkIp(boolean baseline){
@@ -268,39 +328,174 @@ jobs:
                       }catch(Exception e){runOnUiThread(()->{if(!isDestroyed())ipStatus.setText("Test indisponible : "+e.getClass().getSimpleName()+". Utilise le navigateur.");});}}).start();
                   }).show();
               }
-              private void killSwitch(){new AlertDialog.Builder(this).setTitle("Protection Android").setMessage("Dans les paramètres VPN, ouvre la roue dentée du client choisi (OpenVPN Connect ou WireGuard), active VPN permanent puis Bloquer les connexions sans VPN si disponible. Cela peut couper Internet quand le tunnel est arrêté. Pour changer de client, désactive d’abord le verrou de l’ancien. TabShield ne peut pas changer ce réglage à ta place.").setNegativeButton("Fermer",null).setPositiveButton("Paramètres VPN",(d,w)->{try{startActivity(new Intent(Settings.ACTION_VPN_SETTINGS));}catch(Exception e){toast("Ouvre Paramètres > Connexions > Plus de paramètres de connexion > VPN.");}}).show();}
+              private void killSwitch(){new AlertDialog.Builder(this).setTitle("Protection Android").setMessage("Le mode natif de cette bêta ne prend pas en charge le VPN permanent. Pour une protection persistante utilise le client externe. Dans les paramètres VPN, ouvre la roue dentée du client choisi (OpenVPN Connect ou WireGuard), active VPN permanent puis Bloquer les connexions sans VPN si disponible. Cela peut couper Internet quand le tunnel est arrêté. Pour changer de client, désactive d’abord le verrou de l’ancien. TabShield ne peut pas changer ce réglage à ta place.").setNegativeButton("Fermer",null).setPositiveButton("Paramètres VPN",(d,w)->{try{startActivity(new Intent(Settings.ACTION_VPN_SETTINGS));}catch(Exception e){toast("Ouvre Paramètres > Connexions > Plus de paramètres de connexion > VPN.");}}).show();}
               private void launch(String pkg,String fallback){Intent i=getPackageManager().getLaunchIntentForPackage(pkg);if(i!=null)startActivity(i);else browser(fallback);}
               private void browser(String url){try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(url)));}catch(ActivityNotFoundException e){toast("Navigateur indisponible");}}
               private void toast(String text){Toast.makeText(this,text,Toast.LENGTH_LONG).show();}
           }
-          TABSHIELD_V3_5
-          mkdir -p tests
-          cat > 'tests/CatalogTest.java' <<'TABSHIELD_V3_6'
+          TABSHIELD_V4_7
+          mkdir -p 'app/src/main/java/fr/tabshield/hybrid'
+          cat > 'app/src/main/java/fr/tabshield/hybrid/NativeEngine.java' <<'TABSHIELD_V4_8'
           package fr.tabshield.hybrid;
-          import java.util.*;
+
+          import android.content.Context;
+          import android.net.VpnService;
+          import android.os.SystemClock;
+          import com.wireguard.android.backend.GoBackend;
+          import com.wireguard.android.backend.Statistics;
+          import com.wireguard.android.backend.Tunnel;
+          import com.wireguard.config.Config;
+          import com.wireguard.crypto.Key;
+          import com.wireguard.crypto.KeyPair;
+          import java.io.ByteArrayInputStream;
           import java.nio.charset.StandardCharsets;
-          public class CatalogTest {
-           public static void main(String[] args) {
-            String cfg=Base64.getEncoder().encodeToString("client\nremote 192.0.2.1 1194\n<ca>\nfake test certificate\n</ca>\n".getBytes(StandardCharsets.UTF_8));
-            String h="*vpn_servers\n#HostName,IP,Score,Ping,Speed,CountryLong,CountryShort,OpenVPN_ConfigData_Base64\n";
-            String raw=h+"a,192.0.2.1,10,20,10000000,United States,US,"+cfg+"\n"+"b,192.0.2.2,30,40,20000000,United States,US,"+cfg+"\n"+"c,192.0.2.3,40,50,1000000,Japan,JP,"+cfg+"\n"+"d,192.0.2.4,50,60,1000000,Japan,JP,invalid\n*\n";
-            List<Catalog.Relay> x=Catalog.parse(raw);
-            if(x.size()!=3||Catalog.select(x,"US").size()!=2||!Catalog.select(x,"US").get(0).host.equals("b")||!Catalog.select(x,"CA").isEmpty()||!Catalog.csv("a,\"b,c\",\"d\"\"e\"").equals(Arrays.asList("a","b,c","d\"e")))throw new AssertionError();
-            try {Catalog.parse("<html>error</html>");throw new AssertionError();}catch(IllegalArgumentException expected){}
-            String full="*vpn_servers\r\n#HostName,IP,Score,Ping,Speed,CountryLong,CountryShort,NumVpnSessions,Uptime,TotalUsers,TotalTraffic,LogType,Operator,Message,OpenVPN_ConfigData_Base64\r\n";
-            String cfg2=Base64.getEncoder().encodeToString("remote 192.0.2.1 1194\r\nclient\r\n<ca>\r\ntest only\r\n</ca>\r\n".getBytes(StandardCharsets.UTF_8));
-            Catalog.Report report=Catalog.inspect(full+"a,192.0.2.1,10,20,10000000,United States,US,1,1,1,1,2weeks,operator,unescaped \"quote, comma,"+cfg2+"\r\n"+"b,192.0.2.2,10,20,10000000,Japan,JP,1,1,1,1,2weeks,operator,message,\r\n");
-            if(report.rows!=2||report.relays.size()!=1||report.empty!=1)throw new AssertionError(report.summary());
-            if(!Probe.publicV4("8.8.8.8")||Probe.publicV4("127.0.0.1")||Probe.publicV4("10.1.2.3")||Probe.publicV4("169.254.169.254")||Probe.publicV4("100.64.1.1")||Probe.publicV4("999.1.1.1"))throw new AssertionError("IP filter");
-              String tcp=Base64.getEncoder().encodeToString("client\nremote 8.8.8.8 443\nproto tcp-client\n<ca>\ntest\n</ca>".getBytes(StandardCharsets.UTF_8));
-              Catalog.Relay tr=new Catalog.Relay("test","8.8.8.8","USA","US",1,1,1,tcp);
-              if(Probe.tcpPort(tr)!=443||Probe.tcpPort(x.get(0))!=-1)throw new AssertionError("TCP/UDP distinction");
-              System.out.println("CatalogTest OK: parsing, rejection, filtering, score sorting, CSV quotes");
-           }
+          import java.util.Arrays;
+          import java.util.concurrent.ExecutorService;
+          import java.util.concurrent.Executors;
+
+          /** One backend and serial command queue per app process, never per Activity. */
+          final class NativeEngine {
+              private static NativeEngine instance;
+              static synchronized NativeEngine get(Context c){if(instance==null)instance=new NativeEngine(c.getApplicationContext());return instance;}
+              final ExecutorService queue=Executors.newSingleThreadExecutor();
+              private final Context app;
+              final KeyVault vault;
+              private GoBackend backend;
+              private long lastRx,lastTx,lastTime;
+              private final Tunnel tunnel=new Tunnel(){public String getName(){return "TabShieldUSA";}public void onStateChange(State state){/* queried from actual backend */}};
+              private NativeEngine(Context c){app=c;vault=new KeyVault(c);}
+              private GoBackend backend(){if(backend==null)backend=new GoBackend(app);return backend;}
+              boolean active()throws Exception{return backend!=null&&backend.getState(tunnel)==Tunnel.State.UP;}
+              private Config parse(byte[] bytes)throws Exception{ProfilePolicy.validate(bytes);Config c=Config.parse(new ByteArrayInputStream(bytes));if(c.getPeers().size()!=1||c.getInterface().getDnsServers().isEmpty()||c.getInterface().getAddresses().isEmpty()||!c.getPeers().get(0).getEndpoint().isPresent())throw new IllegalArgumentException();return c;}
+              void save(byte[] bytes)throws Exception{if(active())throw new IllegalStateException();parse(bytes);vault.put("profile",bytes);}
+              String draftPublic()throws Exception{
+                  if(active())throw new IllegalStateException();
+                  if(!vault.exists("draft")){KeyPair p=new KeyPair();byte[] b=p.getPrivateKey().toBase64().getBytes(StandardCharsets.US_ASCII);try{vault.put("draft",b);}finally{Arrays.fill(b,(byte)0);}}
+                  byte[] b=vault.get("draft");try{return new KeyPair(Key.fromBase64(new String(b,StandardCharsets.US_ASCII))).getPublicKey().toBase64();}finally{Arrays.fill(b,(byte)0);}
+              }
+              void prepareUSA(String serverKey,String endpoint)throws Exception{
+                  if(active()||!vault.exists("draft"))throw new IllegalStateException();byte[] key=vault.get("draft"),bytes=null;
+                  try{bytes=ProfilePolicy.build(new String(key,StandardCharsets.US_ASCII),serverKey,endpoint).getBytes(StandardCharsets.UTF_8);save(bytes);}finally{Arrays.fill(key,(byte)0);if(bytes!=null)Arrays.fill(bytes,(byte)0);}
+              }
+              void up()throws Exception{
+                  if(active())return;if(VpnService.prepare(app)!=null)throw new IllegalStateException();
+                  byte[] bytes=vault.get("profile");try{Config config=parse(bytes);lastTime=0;backend().setState(tunnel,Tunnel.State.UP,config);}finally{Arrays.fill(bytes,(byte)0);}
+              }
+              void down()throws Exception{if(active())backend().setState(tunnel,Tunnel.State.DOWN,null);lastTime=0;}
+              void erase()throws Exception{if(active())throw new IllegalStateException();vault.erase();}
+              String selfTest()throws Exception{
+                  if(active())throw new IllegalStateException();
+                  KeyPair local=new KeyPair(), remote=new KeyPair();
+                  byte[] sample=ProfilePolicy.build(local.getPrivateKey().toBase64(),remote.getPublicKey().toBase64(),"192.0.2.1:51820").getBytes(StandardCharsets.UTF_8);
+                  String alias="tabshield.selftest."+java.util.UUID.randomUUID();
+                  java.security.KeyStore ks=java.security.KeyStore.getInstance("AndroidKeyStore");ks.load(null);
+                  byte[] clear=null;
+                  try{
+                      Config parsed=parse(sample);if(parsed.getPeers().size()!=1)throw new IllegalStateException();
+                      javax.crypto.KeyGenerator gen=javax.crypto.KeyGenerator.getInstance("AES","AndroidKeyStore");
+                      gen.init(new android.security.keystore.KeyGenParameterSpec.Builder(alias,android.security.keystore.KeyProperties.PURPOSE_ENCRYPT|android.security.keystore.KeyProperties.PURPOSE_DECRYPT).setKeySize(256).setBlockModes("GCM").setEncryptionPaddings("NoPadding").build());
+                      javax.crypto.SecretKey k=gen.generateKey();byte[] sealed=SecretEnvelope.seal(k,"selftest",sample);clear=SecretEnvelope.open(k,"selftest",sealed);if(!Arrays.equals(sample,clear))throw new IllegalStateException();
+                      sealed[sealed.length-1]^=1;boolean rejected=false;try{SecretEnvelope.open(k,"selftest",sealed);}catch(javax.crypto.AEADBadTagException expected){rejected=true;}if(!rejected)throw new IllegalStateException();
+                      String version=backend().getVersion();if(version==null||version.isEmpty())throw new IllegalStateException();
+                      return "Clés éphémères : OK\nParseur WireGuard : OK\nAES-GCM Android Keystore : OK\nAltération rejetée : OK\nBibliothèque native : "+version+"\nAucune connexion réseau effectuée. Le tunnel réel reste à tester.";
+                  }finally{Arrays.fill(sample,(byte)0);if(clear!=null)Arrays.fill(clear,(byte)0);ks.deleteEntry(alias);}
+              }
+              static final class Snapshot {
+                  boolean up,profile,draft,statsAvailable;long rx,tx,handshake;double rxRate=-1,txRate=-1;
+              }
+              Snapshot snapshot()throws Exception{
+                  Snapshot s=new Snapshot();s.profile=vault.exists("profile");s.draft=vault.exists("draft");s.up=active();
+                  if(!s.up){lastTime=0;return s;}
+                  Statistics st=backend().getStatistics(tunnel);s.statsAvailable=st.peers().length>0;s.rx=st.totalRx();s.tx=st.totalTx();
+                  for(Key k:st.peers()){Statistics.PeerStats peer=st.peer(k);if(peer!=null)s.handshake=Math.max(s.handshake,peer.latestHandshakeEpochMillis());}
+                  long now=SystemClock.elapsedRealtime();if(s.statsAvailable&&lastTime>0&&now>lastTime&&s.rx>=lastRx&&s.tx>=lastTx){double dt=(now-lastTime)/1000.0;s.rxRate=(s.rx-lastRx)/dt;s.txRate=(s.tx-lastTx)/dt;}
+                  lastRx=s.rx;lastTx=s.tx;lastTime=s.statsAvailable?now:0;return s;
+              }
           }
-          TABSHIELD_V3_6
-          mkdir -p app/src/main/java/fr/tabshield/hybrid
-          cat > 'app/src/main/java/fr/tabshield/hybrid/Probe.java' <<'TABSHIELD_V3_7'
+          TABSHIELD_V4_8
+          mkdir -p 'app/src/main/java/fr/tabshield/hybrid'
+          cat > 'app/src/main/java/fr/tabshield/hybrid/NativePanel.java' <<'TABSHIELD_V4_9'
+          package fr.tabshield.hybrid;
+
+          import android.app.*;
+          import android.content.*;
+          import android.graphics.Color;
+          import android.graphics.Typeface;
+          import android.graphics.drawable.GradientDrawable;
+          import android.net.Uri;
+          import android.net.VpnService;
+          import android.os.*;
+          import android.view.View;
+          import android.widget.*;
+          import java.io.InputStream;
+          import java.util.Arrays;
+          import java.util.Locale;
+
+          final class NativePanel {
+              static final int IMPORT=71, CONSENT=72;
+              private final MainActivity activity;
+              private final NativeEngine engine;
+              private final Handler handler=new Handler(Looper.getMainLooper());
+              private final TextView state,profile,rx,tx,detail;
+              private final Button toggle,importButton,generate,setup,erase,selfTest;
+              private boolean running,busy,checking,consentPending,known,up,hasProfile,hasDraft;
+              private static final int TEAL=0xff74e5ce, WHITE=0xffeef5ff, MUTED=0xffa5b8c9, PANEL=0xff173047;
+              NativePanel(MainActivity a,LinearLayout parent){
+                  activity=a;engine=NativeEngine.get(a);
+                  LinearLayout card=new LinearLayout(a);card.setOrientation(LinearLayout.VERTICAL);card.setPadding(dp(18),dp(15),dp(18),dp(16));card.setBackground(shape(PANEL,18));
+                  parent.addView(card,new LinearLayout.LayoutParams(-1,-2));
+                  text(card,"01  /  PRIVATE ENGINE",12,TEAL,true);
+                  state=text(card,"État en cours de lecture…",25,WHITE,true);
+                  profile=text(card,"Profil local : vérification…",14,MUTED,false);
+                  LinearLayout metrics=new LinearLayout(a);metrics.setOrientation(LinearLayout.HORIZONTAL);card.addView(metrics,new LinearLayout.LayoutParams(-1,-2));
+                  rx=metric(metrics,"REÇU");tx=metric(metrics,"ENVOYÉ");
+                  detail=text(card,"Handshake : —",14,MUTED,false);
+                  toggle=button(card,"Connexion WireGuard",true,v->toggle());
+                  importButton=button(card,"Importer un profil .conf",false,v->pick());
+                  generate=button(card,"Générer / afficher ma clé publique",false,v->generate());
+                  setup=button(card,"Configurer mon serveur USA",false,v->setup());
+                  erase=button(card,"Effacer le profil et les clés locales",false,v->erase());
+                  selfTest=button(card,"Autotest local (sans serveur)",false,v->execute("Autotest local…",()->engine.selfTest(),result->new AlertDialog.Builder(activity).setTitle("Autotest Native Engine").setMessage(result).setPositiveButton("OK",null).show()));
+                  text(card,"Bêta : un seul profil, routage intégral. Le serveur doit exister. Aucune connexion automatique au redémarrage ; Kill Switch natif non validé. OpenVPN public reste externe.",13,MUTED,false);
+                  updateButtons();
+              }
+              private int dp(int n){return Math.round(n*activity.getResources().getDisplayMetrics().density);}
+              private GradientDrawable shape(int color,int radius){GradientDrawable g=new GradientDrawable();g.setColor(color);g.setCornerRadius(dp(radius));return g;}
+              private TextView text(LinearLayout p,String value,int size,int color,boolean bold){TextView t=new TextView(activity);t.setText(value);t.setTextColor(color);t.setTextSize(size);if(bold)t.setTypeface(null,Typeface.BOLD);t.setPadding(0,dp(5),0,dp(5));p.addView(t);return t;}
+              private TextView metric(LinearLayout p,String label){LinearLayout c=new LinearLayout(activity);c.setOrientation(LinearLayout.VERTICAL);c.setPadding(dp(12),dp(9),dp(12),dp(9));c.setBackground(shape(0xff10263a,12));LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,-2,1);lp.setMargins(0,dp(8),dp(6),dp(8));p.addView(c,lp);text(c,label,11,MUTED,true);return text(c,"—",17,WHITE,true);}
+              private Button button(LinearLayout p,String label,boolean primary,View.OnClickListener action){Button b=new Button(activity);b.setAllCaps(false);b.setText(label);b.setTextColor(primary?0xff08271f:WHITE);b.setBackground(shape(primary?TEAL:0xff25455e,12));b.setMinHeight(dp(48));b.setPadding(dp(12),dp(9),dp(12),dp(9));b.setOnClickListener(action);LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.setMargins(0,dp(5),0,dp(5));p.addView(b,lp);return b;}
+              private void updateButtons(){boolean ready=known&&!busy&&!consentPending;toggle.setEnabled(ready&&(up||hasProfile));toggle.setText(up?"Déconnecter WireGuard":"Connecter WireGuard");importButton.setEnabled(ready&&!up);generate.setEnabled(ready&&!up);setup.setEnabled(ready&&!up&&hasDraft);erase.setEnabled(ready&&!up&&(hasDraft||hasProfile));selfTest.setEnabled(ready&&!up);for(Button b:new Button[]{toggle,importButton,generate,setup,erase,selfTest})b.setAlpha(b.isEnabled()?1f:.45f);}
+              private boolean alive(){return !activity.isFinishing()&&!activity.isDestroyed();}
+              void resume(){running=true;handler.removeCallbacks(tick);poll();handler.postDelayed(tick,2000);}
+              void pause(){running=false;handler.removeCallbacks(tick);}
+              private final Runnable tick=new Runnable(){public void run(){if(!running||!alive())return;poll();handler.postDelayed(this,2000);}};
+              private void poll(){if(checking||busy||consentPending||!alive())return;checking=true;engine.queue.execute(()->{try{NativeEngine.Snapshot s=engine.snapshot();handler.post(()->{checking=false;if(alive()&&!busy&&!consentPending)display(s);});}catch(Exception|LinkageError e){handler.post(()->{checking=false;if(alive()&&!busy){known=false;state.setText("État natif indisponible");updateButtons();}});}});}
+              private String amount(long b){return b<1024?b+" o":b<1048576?String.format(Locale.FRANCE,"%.1f Kio",b/1024.0):b<1073741824?String.format(Locale.FRANCE,"%.2f Mio",b/1048576.0):String.format(Locale.FRANCE,"%.2f Gio",b/1073741824.0);}
+              private String speed(double n){return n<0?"—":String.format(Locale.FRANCE,"%.1f kbit/s",n*8/1000);}
+              private void display(NativeEngine.Snapshot s){known=true;up=s.up;hasProfile=s.profile;hasDraft=s.draft;
+                  profile.setText((s.profile?"Profil chiffré présent":"Aucun profil configuré")+(s.draft?" • clé locale générée":""));
+                  state.setText(!s.up?"Tunnel arrêté":s.handshake>0?"Tunnel ouvert • échange confirmé":"Tunnel ouvert • en attente d’échange");state.setTextColor(s.up&&s.handshake>0?TEAL:WHITE);
+                  rx.setText(s.up&&s.statsAvailable?amount(s.rx)+"\n"+speed(s.rxRate):"—");tx.setText(s.up&&s.statsAvailable?amount(s.tx)+"\n"+speed(s.txRate):"—");
+                  long age=s.handshake>0?Math.max(0,(System.currentTimeMillis()-s.handshake)/1000):0;
+                  detail.setText(!s.up?"Aucun tunnel natif actif. Un autre client VPN peut être connecté.":!s.statsAvailable?"Statistiques du moteur indisponibles.":s.handshake==0?"Aucun handshake reçu. Génère du trafic et vérifie serveur/port/clés.":"Dernier handshake : il y a "+age+" s"+(age>180?" • ancien, vérifie la connexion":"")+". Pays de sortie non vérifié.");updateButtons();
+              }
+              private interface Work {String run()throws Exception;}
+              private interface Result {void accept(String s);}
+              private void execute(String label,Work work,Result result){if(busy||!alive())return;busy=true;state.setText(label);updateButtons();engine.queue.execute(()->{String value=null,error=null;try{value=work.run();}catch(Exception|LinkageError e){error=e.getClass().getSimpleName();}final String v=value,err=error;handler.post(()->{busy=false;if(!alive())return;if(err!=null){state.setText("Opération non terminée");new AlertDialog.Builder(activity).setTitle("Impossible de terminer").setMessage("Type : "+err+". Vérifie le profil, les autorisations VPN et la configuration serveur. Aucun détail secret n'est affiché.").setPositiveButton("OK",null).show();}else if(result!=null)result.accept(v);updateButtons();poll();});});}
+              private void toggle(){if(!known||busy)return;if(up){execute("Arrêt du tunnel…",()->{engine.down();return "";},null);return;}if(!hasProfile)return;
+                  try{Intent permission=VpnService.prepare(activity);if(permission!=null){consentPending=true;updateButtons();activity.startActivityForResult(permission,CONSENT);}else connect();}catch(Exception e){consentPending=false;updateButtons();toast("Autorisation VPN indisponible. Vérifie le VPN permanent de l'autre client.");}}
+              private void connect(){execute("Ouverture du tunnel…",()->{engine.up();return "";},null);}
+              private void pick(){try{Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.setType("*/*");i.addCategory(Intent.CATEGORY_OPENABLE);activity.startActivityForResult(i,IMPORT);}catch(Exception e){toast("Sélecteur de fichiers indisponible");}}
+              boolean result(int request,int result,Intent data){if(request==CONSENT){consentPending=false;updateButtons();if(result==Activity.RESULT_OK)connect();else toast("Autorisation VPN refusée");return true;}
+                  if(request!=IMPORT)return false;if(result==Activity.RESULT_OK&&data!=null&&data.getData()!=null){Uri uri=data.getData();new AlertDialog.Builder(activity).setTitle("Importer un profil privé").setMessage("Importer ce fichier remplacera le profil local. Seuls les profils à un pair, routes IPv4 et IPv6 complètes et DNS explicites sont acceptés. Le fichier d’origine restera à son emplacement : garde-le confidentiel.").setNegativeButton("Annuler",null).setPositiveButton("Importer",(d,w)->execute("Validation du profil…",()->{byte[] b=null;try(InputStream in=activity.getContentResolver().openInputStream(uri)){b=KeyVault.read(in,ProfilePolicy.MAX_BYTES);engine.save(b);return "";}finally{if(b!=null)Arrays.fill(b,(byte)0);}},s->toast("Profil validé et chiffré localement"))).show();}return true;}
+              private void generate(){execute("Préparation de la clé…",()->engine.draftPublic(),key->{new AlertDialog.Builder(activity).setTitle("Clé PUBLIQUE de la tablette").setMessage(key+"\n\nSeule cette clé publique est à transmettre au serveur. La clé privée reste dans le stockage chiffré de TabShield.").setNegativeButton("Fermer",null).setPositiveButton("Copier la clé publique",(d,w)->{ClipboardManager cm=(ClipboardManager)activity.getSystemService(Context.CLIPBOARD_SERVICE);cm.setPrimaryClip(ClipData.newPlainText("Clé publique WireGuard",key));toast("Clé publique copiée");}).show();});}
+              private void setup(){LinearLayout fields=new LinearLayout(activity);fields.setOrientation(LinearLayout.VERTICAL);fields.setPadding(dp(20),dp(8),dp(20),0);text(fields,"Le serveur doit être déjà configuré avec ta clé publique. Ce profil utilise 10.77.0.2/32, fd77:77:77::2/128 et le DNS 1.1.1.1.",14,WHITE,false);EditText endpoint=new EditText(activity);endpoint.setSingleLine(true);endpoint.setHint("Adresse IPv4 ou hôte:51820");endpoint.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_URI);fields.addView(endpoint);EditText key=new EditText(activity);key.setSingleLine(true);key.setHint("Clé publique du serveur");key.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);fields.addView(key);new AlertDialog.Builder(activity).setTitle("Serveur personnel USA").setView(fields).setNegativeButton("Annuler",null).setPositiveButton("Enregistrer / remplacer",(d,w)->{String k=key.getText().toString().trim(), ep=endpoint.getText().toString().trim();execute("Création du profil…",()->{engine.prepareUSA(k,ep);return "";},s->toast("Profil USA enregistré. Tu peux te connecter."));}).show();}
+              private void erase(){new AlertDialog.Builder(activity).setTitle("Effacer toutes les clés natives ?").setMessage("Cette action est irréversible. Il faudra reconfigurer le serveur avec une nouvelle clé publique. Les profils OpenVPN externes ne seront pas touchés.").setNegativeButton("Annuler",null).setPositiveButton("Effacer",(d,w)->execute("Effacement…",()->{engine.erase();return "";},s->toast("Données natives effacées"))).show();}
+              private void toast(String s){Toast.makeText(activity,s,Toast.LENGTH_LONG).show();}
+          }
+          TABSHIELD_V4_9
+          mkdir -p 'app/src/main/java/fr/tabshield/hybrid'
+          cat > 'app/src/main/java/fr/tabshield/hybrid/Probe.java' <<'TABSHIELD_V4_10'
           package fr.tabshield.hybrid;
           import java.net.*;
           import java.nio.charset.StandardCharsets;
@@ -336,7 +531,156 @@ jobs:
                   catch(Exception e){return "Port TCP non joignable depuis ce réseau. Tunnel non testé.";}
               }
           }
-          TABSHIELD_V3_7
+          TABSHIELD_V4_10
+          mkdir -p 'app/src/main/java/fr/tabshield/hybrid'
+          cat > 'app/src/main/java/fr/tabshield/hybrid/ProfilePolicy.java' <<'TABSHIELD_V4_11'
+          package fr.tabshield.hybrid;
+
+          import java.nio.charset.StandardCharsets;
+          import java.util.*;
+
+          /** Deliberately narrow full-tunnel policy for the first native release. */
+          final class ProfilePolicy {
+              private static Set<String> set(String... values){return new HashSet<>(Arrays.asList(values));}
+              static final int MAX_BYTES = 65536;
+              static boolean key(String s) {
+                  if (s == null || !s.matches("[A-Za-z0-9+/]{43}=")) return false;
+                  try {
+                      byte[] b = Base64.getDecoder().decode(s);
+                      try {
+                          int nonzero=0; for(byte v:b) nonzero |= v;
+                          return b.length==32 && nonzero!=0 && Base64.getEncoder().encodeToString(b).equals(s);
+                      } finally { Arrays.fill(b,(byte)0); }
+                  } catch(IllegalArgumentException e){return false;}
+              }
+              static String build(String privateKey, String serverKey, String endpoint) {
+                  if(!key(privateKey)||!key(serverKey)||endpoint==null||!endpoint.matches("[A-Za-z0-9.:-]{1,253}")||!endpoint.matches("[^:]+:[0-9]{1,5}")) throw new IllegalArgumentException("Paramètres invalides");
+                  int port=Integer.parseInt(endpoint.substring(endpoint.lastIndexOf(':')+1));
+                  if(port<1||port>65535) throw new IllegalArgumentException("Port invalide");
+                  return "[Interface]\nPrivateKey = "+privateKey+"\nAddress = 10.77.0.2/32, fd77:77:77::2/128\nDNS = 1.1.1.1\n\n[Peer]\nPublicKey = "+serverKey+"\nEndpoint = "+endpoint+"\nAllowedIPs = 0.0.0.0/0, ::/0\nPersistentKeepalive = 25\n";
+              }
+              static void validate(byte[] bytes) {
+                  if(bytes.length==0||bytes.length>MAX_BYTES) throw new IllegalArgumentException("Taille du profil invalide");
+                  String s=new String(bytes,StandardCharsets.UTF_8);
+                  if(s.indexOf('\0')>=0||s.indexOf('\ufffd')>=0)throw new IllegalArgumentException("Texte invalide");
+                  Map<String,String> i=new HashMap<>(),p=new HashMap<>(); Map<String,String> current=null;
+                  int ni=0,np=0;
+                  Set<String> ia=set("privatekey","address","dns","mtu","listenport");
+                  Set<String> pa=set("publickey","presharedkey","endpoint","allowedips","persistentkeepalive");
+                  for(String raw:s.split("\\R")){
+                      String line=raw.split("#",2)[0].trim(); if(line.isEmpty())continue;
+                      if(line.equalsIgnoreCase("[Interface]")){if(++ni!=1||np!=0)throw new IllegalArgumentException("Section Interface invalide");current=i;continue;}
+                      if(line.equalsIgnoreCase("[Peer]")){if(ni!=1||++np!=1)throw new IllegalArgumentException("Un seul pair est admis");current=p;continue;}
+                      int eq=line.indexOf('='); if(current==null||eq<1)throw new IllegalArgumentException("Ligne invalide");
+                      String name=line.substring(0,eq).trim().toLowerCase(Locale.ROOT), value=line.substring(eq+1).trim();
+                      if(!(current==i?ia:pa).contains(name)||value.isEmpty()||current.put(name,value)!=null)throw new IllegalArgumentException("Option interdite ou répétée");
+                  }
+                  if(ni!=1||np!=1||!key(i.get("privatekey"))||!key(p.get("publickey"))||(p.containsKey("presharedkey")&&!key(p.get("presharedkey")))||!i.containsKey("address")||!i.containsKey("dns")||!p.containsKey("endpoint"))throw new IllegalArgumentException("Profil incomplet");
+                  String allowed=p.getOrDefault("allowedips",""); List<String> routes=new ArrayList<>();for(String r:allowed.split(",",-1))routes.add(r.trim());
+                  if(routes.size()!=2||!new HashSet<>(routes).equals(set("0.0.0.0/0","::/0")))throw new IllegalArgumentException("Routes intégrales IPv4 et IPv6 obligatoires");
+                  // Android can otherwise use its own DNS when none is a literal resolver.
+                  for(String r:i.get("dns").split(",",-1)) if(!r.trim().matches("(?:[0-9]{1,3}\\.){3}[0-9]{1,3}|[0-9a-fA-F:]+:[0-9a-fA-F:]*"))throw new IllegalArgumentException("DNS numérique obligatoire");
+              }
+          }
+          TABSHIELD_V4_11
+          mkdir -p 'app/src/main/java/fr/tabshield/hybrid'
+          cat > 'app/src/main/java/fr/tabshield/hybrid/SecretEnvelope.java' <<'TABSHIELD_V4_12'
+          package fr.tabshield.hybrid;
+
+          import java.nio.charset.StandardCharsets;
+          import java.util.Arrays;
+          import javax.crypto.Cipher;
+          import javax.crypto.SecretKey;
+          import javax.crypto.spec.GCMParameterSpec;
+
+          final class SecretEnvelope {
+              private static final byte VERSION=1;
+              private static byte[] aad(String slot){return ("TabShield-Native/v1/"+slot).getBytes(StandardCharsets.UTF_8);}
+              static byte[] seal(SecretKey key,String slot,byte[] plain)throws Exception{
+                  if(plain.length==0||plain.length>ProfilePolicy.MAX_BYTES)throw new IllegalArgumentException();
+                  Cipher c=Cipher.getInstance("AES/GCM/NoPadding");c.init(Cipher.ENCRYPT_MODE,key);c.updateAAD(aad(slot));
+                  byte[] iv=c.getIV(); if(iv.length!=12)throw new IllegalStateException();
+                  byte[] enc=c.doFinal(plain), out=new byte[1+iv.length+enc.length];out[0]=VERSION;
+                  System.arraycopy(iv,0,out,1,iv.length);System.arraycopy(enc,0,out,13,enc.length);return out;
+              }
+              static byte[] open(SecretKey key,String slot,byte[] box)throws Exception{
+                  if(box.length<30||box.length>ProfilePolicy.MAX_BYTES+29||box[0]!=VERSION)throw new IllegalArgumentException();
+                  Cipher c=Cipher.getInstance("AES/GCM/NoPadding");c.init(Cipher.DECRYPT_MODE,key,new GCMParameterSpec(128,Arrays.copyOfRange(box,1,13)));c.updateAAD(aad(slot));
+                  return c.doFinal(box,13,box.length-13);
+              }
+          }
+          TABSHIELD_V4_12
+          mkdir -p 'tests'
+          cat > 'tests/CatalogTest.java' <<'TABSHIELD_V4_13'
+          package fr.tabshield.hybrid;
+          import java.util.*;
+          import java.nio.charset.StandardCharsets;
+          public class CatalogTest {
+           public static void main(String[] args) {
+            String cfg=Base64.getEncoder().encodeToString("client\nremote 192.0.2.1 1194\n<ca>\nfake test certificate\n</ca>\n".getBytes(StandardCharsets.UTF_8));
+            String h="*vpn_servers\n#HostName,IP,Score,Ping,Speed,CountryLong,CountryShort,OpenVPN_ConfigData_Base64\n";
+            String raw=h+"a,192.0.2.1,10,20,10000000,United States,US,"+cfg+"\n"+"b,192.0.2.2,30,40,20000000,United States,US,"+cfg+"\n"+"c,192.0.2.3,40,50,1000000,Japan,JP,"+cfg+"\n"+"d,192.0.2.4,50,60,1000000,Japan,JP,invalid\n*\n";
+            List<Catalog.Relay> x=Catalog.parse(raw);
+            if(x.size()!=3||Catalog.select(x,"US").size()!=2||!Catalog.select(x,"US").get(0).host.equals("b")||!Catalog.select(x,"CA").isEmpty()||!Catalog.csv("a,\"b,c\",\"d\"\"e\"").equals(Arrays.asList("a","b,c","d\"e")))throw new AssertionError();
+            try {Catalog.parse("<html>error</html>");throw new AssertionError();}catch(IllegalArgumentException expected){}
+            String full="*vpn_servers\r\n#HostName,IP,Score,Ping,Speed,CountryLong,CountryShort,NumVpnSessions,Uptime,TotalUsers,TotalTraffic,LogType,Operator,Message,OpenVPN_ConfigData_Base64\r\n";
+            String cfg2=Base64.getEncoder().encodeToString("remote 192.0.2.1 1194\r\nclient\r\n<ca>\r\ntest only\r\n</ca>\r\n".getBytes(StandardCharsets.UTF_8));
+            Catalog.Report report=Catalog.inspect(full+"a,192.0.2.1,10,20,10000000,United States,US,1,1,1,1,2weeks,operator,unescaped \"quote, comma,"+cfg2+"\r\n"+"b,192.0.2.2,10,20,10000000,Japan,JP,1,1,1,1,2weeks,operator,message,\r\n");
+            if(report.rows!=2||report.relays.size()!=1||report.empty!=1)throw new AssertionError(report.summary());
+            if(!Probe.publicV4("8.8.8.8")||Probe.publicV4("127.0.0.1")||Probe.publicV4("10.1.2.3")||Probe.publicV4("169.254.169.254")||Probe.publicV4("100.64.1.1")||Probe.publicV4("999.1.1.1"))throw new AssertionError("IP filter");
+              String tcp=Base64.getEncoder().encodeToString("client\nremote 8.8.8.8 443\nproto tcp-client\n<ca>\ntest\n</ca>".getBytes(StandardCharsets.UTF_8));
+              Catalog.Relay tr=new Catalog.Relay("test","8.8.8.8","USA","US",1,1,1,tcp);
+              if(Probe.tcpPort(tr)!=443||Probe.tcpPort(x.get(0))!=-1)throw new AssertionError("TCP/UDP distinction");
+              System.out.println("CatalogTest OK: parsing, rejection, filtering, score sorting, CSV quotes");
+           }
+          }
+          TABSHIELD_V4_13
+          mkdir -p 'tests'
+          cat > 'tests/NativePolicyTest.java' <<'TABSHIELD_V4_14'
+          package fr.tabshield.hybrid;
+          import java.nio.charset.StandardCharsets;
+          import java.util.*;
+          import javax.crypto.KeyGenerator;
+          import javax.crypto.SecretKey;
+
+          public final class NativePolicyTest {
+              private static int assertions;
+              interface Checked {void run()throws Exception;}
+              static void check(boolean b){assertions++;if(!b)throw new AssertionError("Assertion "+assertions);}
+              static void reject(Checked r)throws Exception{boolean rejected=false;try{r.run();}catch(Exception expected){rejected=true;}check(rejected);}
+              static byte[] bytes(String s){return s.getBytes(StandardCharsets.UTF_8);}
+              public static void main(String[] args)throws Exception{
+                  byte[] raw=new byte[32];Arrays.fill(raw,(byte)1);String a=Base64.getEncoder().encodeToString(raw);Arrays.fill(raw,(byte)2);String b=Base64.getEncoder().encodeToString(raw);
+                  String cfg=ProfilePolicy.build(a,b,"198.51.100.10:51820");ProfilePolicy.validate(bytes(cfg));check(cfg.contains("10.77.0.2/32, fd77:77:77::2/128"));
+                  ProfilePolicy.validate(bytes(cfg.replace("0.0.0.0/0, ::/0","::/0, 0.0.0.0/0")));check(true);
+                  reject(()->ProfilePolicy.validate(bytes(cfg.replace(", ::/0",""))));
+                  reject(()->ProfilePolicy.validate(bytes(cfg.replace("0.0.0.0/0","10.0.0.0/8"))));
+                  reject(()->ProfilePolicy.validate(bytes(cfg.replace("DNS = 1.1.1.1\n",""))));
+                  reject(()->ProfilePolicy.validate(bytes(cfg.replace("DNS = 1.1.1.1","DNS = example.com"))));
+                  reject(()->ProfilePolicy.validate(bytes(cfg.replace("[Peer]","ExcludedApplications = com.example\n[Peer]"))));
+                  reject(()->ProfilePolicy.validate(bytes(cfg.replace("[Peer]","IncludedApplications = com.example\n[Peer]"))));
+                  reject(()->ProfilePolicy.validate(bytes(cfg.replace("[Peer]","PostUp = something\n[Peer]"))));
+                  reject(()->ProfilePolicy.validate(bytes(cfg+"\n[Peer]\nPublicKey="+b)));
+                  reject(()->ProfilePolicy.validate(bytes(cfg.replace("[Peer]","DNS = 8.8.8.8\n[Peer]"))));
+                  reject(()->ProfilePolicy.validate(bytes(cfg.replace(a,"bad-secret"))));
+                  reject(()->ProfilePolicy.validate(new byte[65537]));
+                  reject(()->ProfilePolicy.build(a,b,"example.org:0"));
+                  reject(()->ProfilePolicy.build(a,b,"example.org:65536"));
+                  reject(()->ProfilePolicy.build(a,b,"example.org:123\nDNS=8.8.8.8"));
+                  check(!ProfilePolicy.key(Base64.getEncoder().encodeToString(new byte[32])));
+                  KeyGenerator g=KeyGenerator.getInstance("AES");g.init(256);SecretKey key=g.generateKey(),other=g.generateKey();byte[] plain=bytes(cfg);
+                  byte[] x=SecretEnvelope.seal(key,"profile",plain),y=SecretEnvelope.seal(key,"profile",plain);
+                  check(Arrays.equals(plain,SecretEnvelope.open(key,"profile",x)));
+                  check(!Arrays.equals(x,y));check(!Arrays.equals(Arrays.copyOfRange(x,1,13),Arrays.copyOfRange(y,1,13)));
+                  reject(()->SecretEnvelope.open(other,"profile",x));reject(()->SecretEnvelope.open(key,"draft",x));
+                  byte[] tamper=x.clone();tamper[tamper.length-1]^=1;reject(()->SecretEnvelope.open(key,"profile",tamper));
+                  byte[] badVersion=x.clone();badVersion[0]=0;reject(()->SecretEnvelope.open(key,"profile",badVersion));
+                  reject(()->SecretEnvelope.open(key,"profile",Arrays.copyOf(x,x.length-1)));
+                  reject(()->SecretEnvelope.seal(key,"profile",new byte[0]));
+                  System.out.println("NativePolicyTest OK: "+assertions+" assertions (full routes, profile rejection, GCM roundtrip, nonce, tamper, wrong slot/key)");
+              }
+          }
+          TABSHIELD_V4_14
       - name: Install Android SDK
         shell: bash
         run: |
@@ -346,18 +690,35 @@ jobs:
             SDKMANAGER="$(find "$SDK/cmdline-tools" -type f -path '*/bin/sdkmanager' | sort -V | tail -n 1)"
           fi
           test -n "$SDKMANAGER" && test -x "$SDKMANAGER" || { echo 'sdkmanager introuvable'; exit 1; }
-          "$SDKMANAGER" --sdk_root="$SDK" 'platforms;android-35' 'build-tools;34.0.0'
+          "$SDKMANAGER" --sdk_root="$SDK" 'platforms;android-36' 'build-tools;35.0.0'
           echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
-      - name: Test catalog parser
+      - name: Test catalogue et sécurité des profils
+        shell: bash
         run: |
-          javac -d /tmp/tabshield-tests app/src/main/java/fr/tabshield/hybrid/Catalog.java app/src/main/java/fr/tabshield/hybrid/Probe.java tests/CatalogTest.java
+          set -euo pipefail
+          javac -encoding UTF-8 -d /tmp/tabshield-tests app/src/main/java/fr/tabshield/hybrid/{Catalog,Probe,ProfilePolicy,SecretEnvelope}.java tests/{CatalogTest,NativePolicyTest}.java
           java -cp /tmp/tabshield-tests fr.tabshield.hybrid.CatalogTest
-      - name: Build APK
+          java -cp /tmp/tabshield-tests fr.tabshield.hybrid.NativePolicyTest
+      - name: Build APK Android avec WireGuard
         run: gradle --no-daemon :app:assembleDebug
+      - name: Vérifier signature et moteur natif ARM64
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK=app/build/outputs/apk/debug/app-debug.apk
+          test -s "$APK"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose "$APK"
+          python3 - "$APK" <<'PYAPK'
+          import sys, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              assert 'lib/arm64-v8a/libwg-go.so' in z.namelist(), 'Bibliothèque WireGuard ARM64 absente'
+              assert 'AndroidManifest.xml' in z.namelist()
+          print('APK signé, bibliothèque WireGuard ARM64 présente')
+          PYAPK
       - uses: actions/upload-artifact@v4
         with:
-          name: TabShield-Hybrid-v0.3-APK
+          name: TabShield-Hybrid-v0.4-Native-APK
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 7
