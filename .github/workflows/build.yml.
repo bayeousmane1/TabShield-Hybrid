@@ -1,0 +1,239 @@
+name: TabShield APK
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/build.yml'
+      - 'app/**'
+      - '*.gradle'
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Reconstituer le projet Android
+        run: |
+          mkdir -p .
+          cat > 'settings.gradle' <<'TABSHIELD_SOURCE_0'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS); repositories { google(); mavenCentral() } }
+          rootProject.name = 'TabShieldHybrid'
+          include ':app'
+          TABSHIELD_SOURCE_0
+          mkdir -p .
+          cat > 'build.gradle' <<'TABSHIELD_SOURCE_1'
+          plugins { id 'com.android.application' version '8.7.3' apply false }
+          TABSHIELD_SOURCE_1
+          mkdir -p app
+          cat > 'app/build.gradle' <<'TABSHIELD_SOURCE_2'
+          plugins { id 'com.android.application' }
+          android {
+              namespace 'fr.tabshield.hybrid'
+              compileSdk 35
+              defaultConfig {
+                  applicationId 'fr.tabshield.hybrid'
+                  minSdk 26
+                  targetSdk 34
+                  versionCode 1
+                  versionName '0.1'
+              }
+              compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+          }
+          TABSHIELD_SOURCE_2
+          mkdir -p app/src/main
+          cat > 'app/src/main/AndroidManifest.xml' <<'TABSHIELD_SOURCE_3'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET" />
+              <queries>
+                  <package android:name="net.openvpn.openvpn" />
+                  <package android:name="de.blinkt.openvpn" />
+                  <package android:name="com.wireguard.android" />
+              </queries>
+              <application android:label="TabShield Hybrid" android:theme="@android:style/Theme.Material.NoActionBar" android:allowBackup="false" android:usesCleartextTraffic="false" android:supportsRtl="true">
+                  <activity android:name=".MainActivity" android:exported="true">
+                      <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          TABSHIELD_SOURCE_3
+          mkdir -p app/src/main/java/fr/tabshield/hybrid
+          cat > 'app/src/main/java/fr/tabshield/hybrid/Catalog.java' <<'TABSHIELD_SOURCE_4'
+          package fr.tabshield.hybrid;
+          
+          import java.util.*;
+          import java.nio.charset.StandardCharsets;
+          
+          final class Catalog {
+              static final class Relay {
+                  final String host, ip, country, code, profile;
+                  final long ping, speed, score;
+                  Relay(String host, String ip, String country, String code, long ping, long speed, long score, String profile) {
+                      this.host=host; this.ip=ip; this.country=country; this.code=code; this.ping=ping; this.speed=speed; this.score=score; this.profile=profile;
+                  }
+                  byte[] config() { return Base64.getDecoder().decode(profile); }
+              }
+              static List<String> csv(String s) {
+                  List<String> r = new ArrayList<>(); StringBuilder b = new StringBuilder(); boolean quoted=false;
+                  for (int i=0;i<s.length();i++) {
+                      char c=s.charAt(i);
+                      if(c=='"') { if(quoted && i+1<s.length() && s.charAt(i+1)=='"'){ b.append('"'); i++; } else quoted=!quoted; }
+                      else if(c==',' && !quoted){r.add(b.toString());b.setLength(0);} else b.append(c);
+                  }
+                  if(quoted) throw new IllegalArgumentException("CSV incomplet");
+                  r.add(b.toString()); return r;
+              }
+              static long number(String s, long fallback) { try { long x=Long.parseLong(s.trim()); return x<0?fallback:x; } catch(Exception e){return fallback;} }
+              static List<Relay> parse(String text) {
+                  List<Relay> out=new ArrayList<>(); Map<String,Integer> cols=new HashMap<>();
+                  String[] required={"HostName","IP","CountryLong","CountryShort","Ping","Speed","Score","OpenVPN_ConfigData_Base64"};
+                  for(String line:text.split("\\r?\\n")) {
+                      if(line.startsWith("#HostName,")) {
+                          List<String> h=csv(line.substring(1)); for(int i=0;i<h.size();i++) cols.put(h.get(i),i);
+                          for(String key:required) if(!cols.containsKey(key)) throw new IllegalArgumentException("Format de catalogue inconnu : "+key);
+                          continue;
+                      }
+                      if(cols.isEmpty()||line.isEmpty()||line.startsWith("*")||line.startsWith("#")) continue;
+                      try {
+                          List<String> row=csv(line);
+                          String code=get(row,cols,"CountryShort").toUpperCase(Locale.ROOT), ip=get(row,cols,"IP"), profile=get(row,cols,"OpenVPN_ConfigData_Base64");
+                          if(!code.matches("[A-Z]{2}")||!ip.matches("[0-9a-fA-F:.]+")||profile.length()>400000||profile.isEmpty()) continue;
+                          Relay r=new Relay(get(row,cols,"HostName"),ip,get(row,cols,"CountryLong"),code,number(get(row,cols,"Ping"),Long.MAX_VALUE),number(get(row,cols,"Speed"),0),number(get(row,cols,"Score"),0),profile);
+                          // A minimum sanity check, not an audit of the remote server.
+                          String cfg=new String(r.config(),StandardCharsets.UTF_8);
+                          if(!cfg.contains("<ca>")||!cfg.contains("</ca>")||!cfg.matches("(?s).*\\n\\s*remote\\s+.*")) continue;
+                          out.add(r);
+                      } catch(IllegalArgumentException|IndexOutOfBoundsException ignored) { }
+                  }
+                  if(cols.isEmpty()) throw new IllegalArgumentException("Catalogue VPN Gate introuvable");
+                  return out;
+              }
+              static String get(List<String> row, Map<String,Integer> cols,String key){return row.get(cols.get(key));}
+              static List<Relay> select(List<Relay> all,String country) {
+                  List<Relay> result=new ArrayList<>(); for(Relay r:all) if(country.equals("ALL")||country.equals(r.code)) result.add(r);
+                  result.sort(Comparator.comparingLong((Relay r)->r.score).reversed().thenComparingLong(r->r.ping)); return result;
+              }
+          }
+          TABSHIELD_SOURCE_4
+          mkdir -p app/src/main/java/fr/tabshield/hybrid
+          cat > 'app/src/main/java/fr/tabshield/hybrid/MainActivity.java' <<'TABSHIELD_SOURCE_5'
+          package fr.tabshield.hybrid;
+          
+          import android.app.*;
+          import android.os.*;
+          import android.content.*;
+          import android.net.Uri;
+          import android.graphics.Color;
+          import android.graphics.Typeface;
+          import android.widget.*;
+          import android.view.*;
+          import java.io.*;
+          import java.net.URL;
+          import javax.net.ssl.HttpsURLConnection;
+          import java.nio.charset.StandardCharsets;
+          import java.util.*;
+          
+          public class MainActivity extends Activity {
+              private static final String API="https://www.vpngate.net/api/iphone/";
+              private static final int EXPORT=42;
+              private final String[] codes={"US","CA","GB","FR","DE","NL","CH","JP","KR","ALL"};
+              private final String[] names={"États-Unis (US)","Canada","Royaume-Uni","France","Allemagne","Pays-Bas","Suisse","Japon","Corée du Sud","Tous les pays"};
+              private List<Catalog.Relay> relays=new ArrayList<>();
+              private LinearLayout root, results;
+              private TextView status;
+              private Spinner country;
+              private Button refresh;
+              private byte[] pending;
+              private boolean loaded=false;
+              private static final int WHITE=0xfff0f5ff, MUTED=0xffabbdd0, BG=0xff101c2b, PANEL=0xff1b3045, TEAL=0xff86e5ce;
+              @Override public void onCreate(Bundle state) {
+                  super.onCreate(state);
+                  getWindow().setStatusBarColor(BG);getWindow().setNavigationBarColor(BG);
+                  ScrollView scroll=new ScrollView(this); scroll.setFillViewport(true); scroll.setBackgroundColor(BG);
+                  root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setPadding(dp(20),dp(20),dp(20),dp(28));scroll.addView(root);setContentView(scroll);
+                  addText(root,"TABSHIELD  /  HYBRID",26,TEAL,true);
+                  addText(root,"Sélecteur de relais VPN • v0.1",15,MUTED,false);
+                  addText(root,"Le tunnel est établi par OpenVPN ou WireGuard. TabShield n'affiche pas d'état de connexion supposé.",15,WHITE,false);
+                  addText(root,"01  •  Relais publics",21,WHITE,true);
+                  addText(root,"VPN Gate : serveurs bénévoles, sans abonnement. Journaux possibles. À éviter pour les connexions sensibles.",14,MUTED,false);
+                  country=new Spinner(this);ArrayAdapter<String> adapter=new ArrayAdapter<>(this,android.R.layout.simple_spinner_item,names);adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);country.setAdapter(adapter);root.addView(country);country.setSelection(0);
+                  country.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){public void onItemSelected(AdapterView<?> p,View v,int pos,long id){render();}public void onNothingSelected(AdapterView<?> p){}});
+                  refresh=button(root,"Actualiser les relais VPN Gate",v->fetch());
+                  status=addText(root,"Catalogue non chargé. Appuie sur Actualiser.",14,MUTED,false);
+                  results=new LinearLayout(this);results.setOrientation(LinearLayout.VERTICAL);root.addView(results);
+                  button(root,"Ouvrir OpenVPN Connect",v->launch("net.openvpn.openvpn","https://play.google.com/store/apps/details?id=net.openvpn.openvpn"));
+                  button(root,"Ouvrir OpenVPN for Android (alternative)",v->launch("de.blinkt.openvpn","https://play.google.com/store/apps/details?id=de.blinkt.openvpn"));
+                  addText(root,"02  •  Serveur personnel",21,WHITE,true);
+                  addText(root,"Si tu possèdes un serveur distant, importe son fichier .conf dans WireGuard ou .ovpn dans OpenVPN. Garde tes clés privées dans le client, jamais dans un dépôt public.",15,MUTED,false);
+                  button(root,"Ouvrir WireGuard",v->launch("com.wireguard.android","https://www.wireguard.com/install/"));
+                  addText(root,"03  •  Vérifier la connexion",21,WHITE,true);
+                  button(root,"Vérifier mon IP publique dans le navigateur",v->browser("https://ipinfo.io/"));
+                  addText(root,"Le site de vérification reçoit ton IP. Compare le pays avant et après connexion. Vérifie également IPv6 et DNS avec un test adapté. Le VPN ne modifie pas le GPS.",14,MUTED,false);
+                  button(root,"Politique de journalisation VPN Gate",v->browser("https://www.vpngate.net/en/about_abuse.aspx"));
+                  if(state!=null) pending=state.getByteArray("pending");
+              }
+              private int dp(int x){return Math.round(x*getResources().getDisplayMetrics().density);}
+              private TextView addText(LinearLayout parent,String text,int size,int color,boolean bold){TextView t=new TextView(this);t.setText(text);t.setTextColor(color);t.setTextSize(size);if(bold)t.setTypeface(null,Typeface.BOLD);t.setPadding(0,dp(9),0,dp(7));parent.addView(t);return t;}
+              private Button button(LinearLayout parent,String label,View.OnClickListener action){Button b=new Button(this);b.setText(label);b.setAllCaps(false);b.setOnClickListener(action);parent.addView(b,new LinearLayout.LayoutParams(-1,-2));return b;}
+              private void fetch(){refresh.setEnabled(false);status.setText("Chargement du catalogue HTTPS…");results.removeAllViews();loaded=false;relays.clear();
+                  new Thread(()->{try{
+                      HttpsURLConnection c=(HttpsURLConnection)new URL(API).openConnection();c.setInstanceFollowRedirects(false);c.setConnectTimeout(15000);c.setReadTimeout(20000);c.setRequestProperty("User-Agent","TabShield-Hybrid/0.1");
+                      String raw;try{if(c.getResponseCode()!=200)throw new IOException("HTTP "+c.getResponseCode());try(InputStream in=c.getInputStream();ByteArrayOutputStream out=new ByteArrayOutputStream()){byte[] b=new byte[8192];int n;while((n=in.read(b))!=-1){if(out.size()+n>16*1024*1024)throw new IOException("Catalogue trop volumineux");out.write(b,0,n);}raw=out.toString("UTF-8");}}finally{c.disconnect();}
+                      List<Catalog.Relay> list=Catalog.parse(raw);runOnUiThread(()->{if(isDestroyed())return;relays=list;loaded=true;refresh.setEnabled(true);render();});
+                  }catch(Exception e){runOnUiThread(()->{if(isDestroyed())return;refresh.setEnabled(true);status.setText("Catalogue indisponible : "+e.getClass().getSimpleName()+". Réessaie ou ouvre le site officiel.");button(results,"Site VPN Gate",v->browser("https://www.vpngate.net/en/"));});}}).start();
+              }
+              private void render(){if(results==null||!loaded)return;results.removeAllViews();List<Catalog.Relay> list=Catalog.select(relays,codes[country.getSelectedItemPosition()]);status.setText(list.size()+" relais dans le pays choisi / "+relays.size()+" dans le catalogue. Disponibilité non testée.");
+                  if(list.isEmpty()){addText(results,"Aucun relais correspondant maintenant. Actualise plus tard ou choisis un autre pays.",15,MUTED,false);return;}
+                  int count=0;for(Catalog.Relay r:list){if(count++>=80)break;LinearLayout p=new LinearLayout(this);p.setOrientation(LinearLayout.VERTICAL);p.setBackgroundColor(PANEL);p.setPadding(dp(12),dp(5),dp(12),dp(8));LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.setMargins(0,dp(5),0,dp(5));results.addView(p,lp);
+                      addText(p,r.country+"  •  "+r.ip,17,WHITE,true);addText(p,"Ping déclaré : "+(r.ping==Long.MAX_VALUE?"?":r.ping+" ms")+"  |  Débit déclaré : "+String.format(Locale.FRANCE,"%.1f",r.speed/1000000.0)+" Mb/s",13,MUTED,false);
+                      button(p,"Exporter le profil .ovpn",v->confirm(r));}
+                  if(list.size()>80)addText(results,"80 premiers relais affichés, classés par score VPN Gate.",13,MUTED,false);
+              }
+              private void confirm(Catalog.Relay r){new AlertDialog.Builder(this).setTitle("Relais public — "+r.country).setMessage("Le serveur est exploité par un bénévole. Des journaux peuvent être conservés. Le pays et le débit ne sont pas vérifiés. Évite les opérations sensibles. Importer ensuite ce profil dans OpenVPN sans désactiver la validation des certificats.").setNegativeButton("Annuler",null).setPositiveButton("Exporter",(d,w)->{pending=r.config();Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT);i.setType("application/octet-stream");i.addCategory(Intent.CATEGORY_OPENABLE);i.putExtra(Intent.EXTRA_TITLE,"TabShield-"+r.code+"-"+r.ip.replace(':','-')+".ovpn");try{startActivityForResult(i,EXPORT);}catch(ActivityNotFoundException e){pending=null;toast("Sélecteur de fichiers indisponible");}}).show();}
+              @Override protected void onSaveInstanceState(Bundle out){super.onSaveInstanceState(out);if(pending!=null&&pending.length<300000)out.putByteArray("pending",pending);}
+              @Override protected void onActivityResult(int request,int result,Intent data){super.onActivityResult(request,result,data);if(request!=EXPORT)return;try{if(result==RESULT_OK&&data!=null&&data.getData()!=null&&pending!=null){try(OutputStream out=getContentResolver().openOutputStream(data.getData(),"wt")){if(out==null)throw new IOException();out.write(pending);}new AlertDialog.Builder(this).setTitle("Profil exporté").setMessage("Dans OpenVPN Connect, choisis Import Profile → File, sélectionne ce fichier puis connecte-toi. Vérifie ensuite ton IP.").setNegativeButton("Fermer",null).setPositiveButton("Ouvrir OpenVPN",(d,w)->launch("net.openvpn.openvpn","https://play.google.com/store/apps/details?id=net.openvpn.openvpn")).show();}else if(result==RESULT_OK){toast("Profil perdu, exporte-le de nouveau.");}}catch(Exception e){toast("Échec de l'écriture du profil");}finally{pending=null;}}
+              private void launch(String pkg,String fallback){Intent i=getPackageManager().getLaunchIntentForPackage(pkg);if(i!=null)startActivity(i);else browser(fallback);}
+              private void browser(String url){try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(url)));}catch(ActivityNotFoundException e){toast("Navigateur indisponible");}}
+              private void toast(String text){Toast.makeText(this,text,Toast.LENGTH_LONG).show();}
+          }
+          TABSHIELD_SOURCE_5
+          mkdir -p tests
+          cat > 'tests/CatalogTest.java' <<'TABSHIELD_SOURCE_6'
+          package fr.tabshield.hybrid;
+          import java.util.*;
+          import java.nio.charset.StandardCharsets;
+          public class CatalogTest {
+           public static void main(String[] args) {
+            String cfg=Base64.getEncoder().encodeToString("client\nremote 192.0.2.1 1194\n<ca>\nfake test certificate\n</ca>\n".getBytes(StandardCharsets.UTF_8));
+            String h="*vpn_servers\n#HostName,IP,Score,Ping,Speed,CountryLong,CountryShort,OpenVPN_ConfigData_Base64\n";
+            String raw=h+"a,192.0.2.1,10,20,10000000,United States,US,"+cfg+"\n"+"b,192.0.2.2,30,40,20000000,United States,US,"+cfg+"\n"+"c,192.0.2.3,40,50,1000000,Japan,JP,"+cfg+"\n"+"d,192.0.2.4,50,60,1000000,Japan,JP,invalid\n*\n";
+            List<Catalog.Relay> x=Catalog.parse(raw);
+            if(x.size()!=3||Catalog.select(x,"US").size()!=2||!Catalog.select(x,"US").get(0).host.equals("b")||!Catalog.select(x,"CA").isEmpty()||!Catalog.csv("a,\"b,c\",\"d\"\"e\"").equals(Arrays.asList("a","b,c","d\"e")))throw new AssertionError();
+            try {Catalog.parse("<html>error</html>");throw new AssertionError();}catch(IllegalArgumentException expected){}
+            System.out.println("CatalogTest OK: parsing, rejection, filtering, score sorting, CSV quotes");
+           }
+          }
+          TABSHIELD_SOURCE_6
+      - name: Install Android SDK
+        run: sdkmanager 'platforms;android-35' 'build-tools;34.0.0'
+      - name: Test catalog parser
+        run: |
+          javac -d /tmp/tabshield-tests app/src/main/java/fr/tabshield/hybrid/Catalog.java tests/CatalogTest.java
+          java -cp /tmp/tabshield-tests fr.tabshield.hybrid.CatalogTest
+      - name: Build APK
+        run: gradle --no-daemon :app:assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TabShield-Hybrid-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 7
